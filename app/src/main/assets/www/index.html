@@ -12,9 +12,13 @@
   <header class="bar"><h1>Belge</h1></header>
   <div class="home-body">
     <button class="big" id="btnOpen">📂 Dosya aç</button>
-    <button class="big alt" id="btnMerge">📑 PDF birleştir</button>
-    <p class="hint">PDF, Word (.docx) ve Excel (.xlsx) dosyalarını açıp düzeltebilirsin.
-      Dosya yöneticisinden "Birlikte aç → Belge" ile de açılır.</p>
+    <div class="grid">
+      <button class="alt" id="btnScan">📷 Fotoğraftan PDF</button>
+      <button class="alt" id="btnMerge">📑 PDF birleştir</button>
+      <button class="alt" id="btnNewDocx">📘 Yeni Word</button>
+      <button class="alt" id="btnNewXlsx">📗 Yeni Excel</button>
+    </div>
+    <div id="recent"></div>
   </div>
 </section>
 
@@ -25,10 +29,7 @@
     <button class="icon" id="btnSave" title="Kaydet">💾</button>
     <button class="icon" id="btnMenu" title="Diğer">⋮</button>
   </header>
-  <div id="menu" class="menu" hidden>
-    <button data-act="saveas">Farklı kaydet</button>
-    <button data-act="share">Paylaş</button>
-  </div>
+  <div id="menu" class="menu" hidden></div>
   <nav id="tools" class="tools"></nav>
   <main id="view"></main>
 </section>
@@ -51,6 +52,7 @@
 <script src="js/pdf-editor.js"></script>
 <script src="js/word-editor.js"></script>
 <script src="js/excel-editor.js"></script>
+<script src="js/scan.js"></script>
 <script>App.init();</script>
 </body>
 </html>

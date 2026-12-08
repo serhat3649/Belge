@@ -1,4 +1,4 @@
-/* Belge — ortak altyapı: Android köprüsü, dosya açma/kaydetme, arayüz yardımcıları. */
+/* Belge — ortak altyapı: Android köprüsü, dosya açma/kaydetme, son açılanlar, arayüz yardımcıları. */
 'use strict';
 
 const MIME = {
@@ -6,7 +6,10 @@ const MIME = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  images: ['image/jpeg', 'image/png', 'image/webp'],
 };
+const OPENABLE = [MIME.pdf, MIME.docx, MIME.xlsx, MIME.xlsm];
+const ICON = { pdf: '📕', docx: '📘', xlsx: '📗' };
 
 const $ = (s) => document.querySelector(s);
 
@@ -26,6 +29,8 @@ function el(tag, attrs = {}, ...kids) {
 const Bridge = window.Android ? {
   url: (id) => '/doc/' + id,
   pick: (purpose, mimes, multiple) => Android.pick(purpose, mimes.join(','), multiple),
+  camera: (purpose) => Android.camera(purpose),
+  reopen: (uri) => Android.reopen(uri),
   save(name, mime, bytes, mode, docId) {
     Android.saveBegin(name, mime);
     const CH = 3 * 256 * 1024;
@@ -37,7 +42,7 @@ const Bridge = window.Android ? {
   blobs: {}, n: 1,
   url(id) { return this.blobs[id]; },
   pick(purpose, mimes, multiple) {
-    const inp = el('input', { type: 'file', accept: '.pdf,.docx,.xlsx,.xlsm' });
+    const inp = el('input', { type: 'file', accept: mimes.join(',') });
     inp.multiple = multiple;
     inp.onchange = () => App.onPicked(purpose, [...inp.files].map((f) => {
       const id = String(this.n++);
@@ -46,6 +51,8 @@ const Bridge = window.Android ? {
     }));
     inp.click();
   },
+  camera(purpose) { this.pick(purpose, MIME.images, false); },
+  reopen: () => '',
   save(name, mime, bytes) {
     const a = el('a', { href: URL.createObjectURL(new Blob([bytes], { type: mime })), download: name });
     a.click();
@@ -68,30 +75,94 @@ function kindOf(info) {
   return null;
 }
 
+/* Dosya adını uzantısız döndürür: "Teklif.pdf" → "Teklif" */
+const baseName = (name) => name.replace(/\.[^.]+$/, '');
+
+function fmtSize(n) {
+  return n > 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+}
+
+/* Seçilen resim dosyasını (EXIF yönüyle) ImageBitmap olarak yükler. */
+async function loadBitmap(info) {
+  const blob = await (await fetch(Bridge.url(info.id))).blob();
+  return createImageBitmap(blob, { imageOrientation: 'from-image' });
+}
+
+/* Resmi en uzun kenarı max olacak şekilde kanvasa çizer. */
+function toCanvas(src, max) {
+  const k = Math.min(1, max / Math.max(src.width, src.height));
+  const c = el('canvas');
+  c.width = Math.round(src.width * k);
+  c.height = Math.round(src.height * k);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+
+const Recent = {
+  KEY: 'recent',
+  list() { try { return JSON.parse(localStorage.getItem(this.KEY)) || []; } catch { return []; } },
+  store(l) { try { localStorage.setItem(this.KEY, JSON.stringify(l.slice(0, 15))); } catch { /* yer yoksa geç */ } },
+  add(info) {
+    if (!info || !info.uri) return;
+    this.store([{ uri: info.uri, name: info.name, mime: info.mime, t: Date.now() }, ...this.list().filter((r) => r.uri !== info.uri)]);
+  },
+  remove(uri) { this.store(this.list().filter((r) => r.uri !== uri)); },
+};
+
 const App = {
-  editors: {},      // pdf / docx / xlsx modülleri kendini buraya kaydeder
+  editors: {},      // pdf / docx / xlsx / scan modülleri kendini buraya kaydeder
   cur: null,        // açık düzenleyici
-  info: null,       // açık dosya {id, name, mime}
+  info: null,       // açık dosya {id, name, mime, uri}
   picks: {},
+  saving: null,     // 'doc' = açık belgeyi kaydetme, 'export' = ayrı dosya çıkarma
 
   init() {
-    $('#btnOpen').onclick = () => this.pick('open', [MIME.pdf, MIME.docx, MIME.xlsx, MIME.xlsm]).then((f) => f[0] && this.openDoc(f[0]));
+    $('#btnOpen').onclick = () => this.pick('open', OPENABLE).then((f) => f[0] && this.openDoc(f[0]));
+    $('#btnNewDocx').onclick = () => this.newDoc('docx');
+    $('#btnNewXlsx').onclick = () => this.newDoc('xlsx');
+    $('#btnScan').onclick = () => this.openWith('scan', null, { id: null, name: 'Tarama_' + new Date().toISOString().slice(0, 10) + '.pdf', mime: MIME.pdf });
     $('#btnMerge').onclick = () => this.mergeStart();
     $('#btnBack').onclick = () => this.back();
     $('#btnSave').onclick = () => this.save(this.info.id ? 'overwrite' : 'new');
     $('#btnMenu').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
     document.addEventListener('click', () => { $('#menu').hidden = true; });
-    $('#menu').onclick = (e) => {
-      const act = e.target.dataset.act;
-      if (act === 'saveas') this.save('new');
-      if (act === 'share') this.save('share');
-    };
+    this.renderRecent();
     const inc = Bridge.incoming();
     if (inc) this.openDoc(JSON.parse(inc));
   },
 
+  renderRecent() {
+    const box = $('#recent');
+    box.innerHTML = '';
+    const list = Recent.list();
+    if (!list.length) return;
+    box.append(el('h2', { text: 'Son açılanlar' }));
+    for (const r of list) {
+      box.append(el('div', { class: 'recent' },
+        el('button', { class: 'open', onclick: () => this.openRecent(r) },
+          el('span', { text: ICON[kindOf(r)] || '📄' }),
+          el('span', { class: 'nm', text: r.name }),
+          el('small', { text: new Date(r.t).toLocaleDateString('tr-TR') })),
+        el('button', { class: 'x', text: '×', onclick: () => { Recent.remove(r.uri); this.renderRecent(); } })));
+    }
+  },
+
+  openRecent(r) {
+    const info = Bridge.reopen(r.uri);
+    if (!info) {
+      Recent.remove(r.uri);
+      this.renderRecent();
+      return this.toast('Dosyaya ulaşılamadı (silinmiş ya da taşınmış olabilir)');
+    }
+    this.openDoc(JSON.parse(info));
+  },
+
   pick(purpose, mimes, multiple = false) {
     return new Promise((res) => { this.picks[purpose] = res; Bridge.pick(purpose, mimes, multiple); });
+  },
+
+  camera(purpose) {
+    return new Promise((res) => { this.picks[purpose] = res; Bridge.camera(purpose); });
   },
 
   onPicked(purpose, files) {
@@ -109,25 +180,33 @@ const App = {
   async openDoc(info) {
     const kind = kindOf(info);
     if (!kind) return this.toast('Bu dosya türü desteklenmiyor');
+    await this.openWith(kind, () => this.load(info), info);
+  },
+
+  async newDoc(kind) {
+    const name = kind === 'docx' ? 'Yeni belge.docx' : 'Yeni tablo.xlsx';
+    await this.openWith(kind, async () => new Uint8Array(await (await fetch('sablon/bos.' + kind)).arrayBuffer()), { id: null, name, mime: MIME[kind] });
+  },
+
+  /* Açık belge varsa kapatır, sonra verilen düzenleyiciyle açar. getBytes yoksa boş açılır. */
+  async openWith(kind, getBytes, info) {
     if (this.cur && !(await this.close())) return;
     await this.busy(async () => {
-      const bytes = await this.load(info);
+      const bytes = getBytes ? await getBytes() : null;
       this.show(info);
       this.cur = await this.editors[kind].open(bytes, info);
+      Recent.add(info);
     });
+    if (!this.cur) this.close();
   },
 
   async mergeStart() {
     const files = await this.pick('merge', [MIME.pdf], true);
     if (!files.length) return;
-    if (this.cur && !(await this.close())) return;
-    await this.busy(async () => {
-      const info = { id: null, name: 'birlesik.pdf', mime: MIME.pdf };
-      this.show(info);
-      this.cur = await this.editors.pdf.open(await this.load(files[0]), info);
-      for (const f of files.slice(1)) await this.cur.append(await this.load(f));
-      this.cur.dirty = true;
-    });
+    await this.openWith('pdf', () => this.load(files[0]), { id: null, name: 'birlesik.pdf', mime: MIME.pdf });
+    if (!this.cur) return;
+    await this.busy(async () => { for (const f of files.slice(1)) await this.cur.append(await this.load(f)); });
+    this.cur.dirty = true;
   },
 
   show(info) {
@@ -138,7 +217,12 @@ const App = {
     $('#tools').innerHTML = '';
     $('#view').innerHTML = '';
     $('#view').className = '';
+    $('#menu').innerHTML = '';
+    this.menuItem('Farklı kaydet', () => this.save('new'));
+    this.menuItem('Paylaş', () => this.save('share'));
   },
+
+  menuItem(text, fn) { $('#menu').append(el('button', { text, onclick: fn })); },
 
   async close() {
     if (this.cur && this.cur.dirty && !(await this.confirm('Kaydedilmemiş değişiklikler var. Çıkılsın mı?'))) return false;
@@ -147,6 +231,7 @@ const App = {
     this.info = null;
     $('#editor').hidden = true;
     $('#home').hidden = false;
+    this.renderRecent();
     return true;
   },
 
@@ -162,18 +247,24 @@ const App = {
     if (!this.cur) return;
     await this.busy(async () => {
       const bytes = await this.cur.build();
-      const mime = this.cur.mime || this.info.mime;
-      this.saving = true;
-      Bridge.save(this.info.name, mime, bytes, mode, this.info.id);
+      this.saving = 'doc';
+      Bridge.save(this.info.name, this.cur.mime || this.info.mime, bytes, mode, this.info.id);
     });
   },
 
+  /* Açık belgeyi değiştirmeden ayrı bir dosya kaydettirir (sayfa ayırma, küçültme). */
+  exportFile(name, mime, bytes) {
+    this.saving = 'export';
+    Bridge.save(name, mime, bytes, 'new', null);
+  },
+
   onSaved(ok, msg, info) {
-    if (ok && this.cur && this.saving) {
+    if (ok && this.cur && this.saving === 'doc') {
       this.cur.dirty = false;
       if (info) { this.info = info; $('#docName').textContent = info.name; }
+      Recent.add(this.info);
     }
-    this.saving = false;
+    this.saving = null;
     if (msg) this.toast(msg);
   },
 
@@ -214,15 +305,35 @@ const App = {
     return this.modal(el('div', { text: msg }), [{ text: 'Vazgeç', value: false }, { text: 'Evet', value: true, primary: true }]);
   },
 
+  /* Tek satırlık metin sor; boş ya da vazgeçilirse null. */
+  async ask(label, value = '', placeholder = '') {
+    const inp = el('input', { placeholder });
+    inp.value = value;
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.modalDone('ok'); });
+    const r = await this.modal(el('div', {}, el('label', { text: label }), inp), [{ text: 'Vazgeç', value: null }, { text: 'Tamam', value: 'ok', primary: true }]);
+    return r === 'ok' && inp.value.trim() ? inp.value.trim() : null;
+  },
+
+  /* Seçenek listesi göster; seçilenin value'su döner. */
+  choose(title, options) {
+    const body = el('div', { class: 'choices' }, el('label', { text: title }));
+    for (const o of options) body.append(el('button', { text: o.text, onclick: () => this.modalDone(o.value) }));
+    return this.modal(body, [{ text: 'Vazgeç', value: null }]);
+  },
+
   /* Araç çubuğu düğmesi; group verilirse aynı gruptan yalnız biri seçili olur. */
   tool(text, onclick, group) {
     const b = el('button', { text, onclick: () => {
-      if (group) document.querySelectorAll(`#tools [data-g="${group}"]`).forEach((x) => x.classList.toggle('on', x === b));
+      if (group) App.select(group, b);
       onclick(b);
     } });
     if (group) b.dataset.g = group;
     $('#tools').append(b);
     return b;
+  },
+
+  select(group, b) {
+    document.querySelectorAll(`#tools [data-g="${group}"]`).forEach((x) => x.classList.toggle('on', x === b));
   },
 
   sep() { $('#tools').append(el('span', { class: 'sep' })); },

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.JavascriptInterface
@@ -49,6 +50,15 @@ class MainActivity : ComponentActivity() {
             keepPermission(uri)
             arr.put(register(uri))
         }
+        js("App.onPicked(${JSONObject.quote(pickPurpose)}, $arr)")
+    }
+
+    private var photoUri: Uri? = null
+
+    private val cameraLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val uri = photoUri
+        val arr = JSONArray()
+        if (res.resultCode == RESULT_OK && uri != null) arr.put(register(uri))
         js("App.onPicked(${JSONObject.quote(pickPurpose)}, $arr)")
     }
 
@@ -135,6 +145,7 @@ class MainActivity : ComponentActivity() {
             }
         } catch (_: Exception) { }
         return JSONObject().put("id", id).put("name", name).put("mime", contentResolver.getType(uri) ?: "")
+            .put("uri", uri.toString())
     }
 
     private fun keepPermission(uri: Uri) {
@@ -180,6 +191,31 @@ class MainActivity : ComponentActivity() {
                 )
             }
             picker.launch(i)
+        }
+
+        /** Son açılanlar listesinden: erişim hâlâ varsa belgeyi yeniden kaydeder. */
+        @JavascriptInterface
+        fun reopen(uri: String): String = try {
+            val u = Uri.parse(uri)
+            contentResolver.openInputStream(u)?.close() ?: error("yok")
+            register(u).toString()
+        } catch (e: Exception) {
+            ""
+        }
+
+        @JavascriptInterface
+        fun camera(purpose: String) = runOnUiThread {
+            pickPurpose = purpose
+            val dir = File(cacheDir, "kamera").apply { mkdirs() }
+            val old = System.currentTimeMillis() - 86_400_000
+            dir.listFiles()?.filter { it.lastModified() < old }?.forEach { it.delete() }
+            val f = File(dir, "foto_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", f)
+            photoUri = uri
+            cameraLauncher.launch(Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
         }
 
         @JavascriptInterface

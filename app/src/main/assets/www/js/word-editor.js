@@ -30,6 +30,7 @@ class WordEditor {
 
     App.tool('↶ Geri al', () => document.execCommand('undo'));
     App.tool('↷ Yinele', () => document.execCommand('redo'));
+    App.tool('🔍 Bul / Değiştir', () => this.findReplace());
 
     this.box = el('div', { class: 'docx', contenteditable: 'true', spellcheck: 'false' });
     this.renderBlocks(this.body, this.box);
@@ -41,6 +42,31 @@ class WordEditor {
       this.zoom = Math.min(3, Math.max(0.5, this.zoom * f));
       this.box.style.zoom = this.zoom;
     });
+  }
+
+  async findReplace() {
+    const find = el('input', { placeholder: 'Aranan' });
+    const rep = el('input', { placeholder: 'Yerine yazılacak (boş = sil)' });
+    find.value = this.lastFind || '';
+    const r = await App.modal(el('div', { class: 'choices' }, el('label', { text: 'Bul' }), find, el('label', { text: 'Değiştir' }), rep), [
+      { text: 'Vazgeç', value: null }, { text: 'Bul', value: 'find' }, { text: 'Tümünü değiştir', value: 'all', primary: true },
+    ]);
+    const q = find.value;
+    if (!r || !q) return;
+    this.lastFind = q;
+    if (r === 'find') {
+      this.box.focus();
+      if (!window.find(q, false, false, true)) App.toast('Bulunamadı');
+      return;
+    }
+    let n = 0;
+    const walker = document.createTreeWalker(this.box, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      const parts = t.textContent.split(q);
+      if (parts.length > 1) { n += parts.length - 1; t.textContent = parts.join(rep.value); }
+    }
+    if (n) this.dirty = true;
+    App.toast(n ? `${n} yer değiştirildi` : 'Bulunamadı');
   }
 
   /* ---------- XML → HTML ---------- */
