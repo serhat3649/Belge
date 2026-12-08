@@ -40,6 +40,11 @@ class ExcelEditor {
     this.wrap = el('div', { class: 'xl-wrap' });
     this.tabs = el('div', { class: 'xl-tabs' });
     v.append(this.wrap, this.tabs);
+    this.zoom = 1;
+    App.pinch(this.wrap, (f) => { this.table.style.zoom = this.zoom * f; }, (f) => {
+      this.zoom = Math.min(3, Math.max(0.4, this.zoom * f));
+      this.table.style.zoom = this.zoom;
+    });
 
     this.wb.SheetNames.forEach((name, i) => {
       this.tabs.append(el('button', { text: name, onclick: () => this.showSheet(i) }));
@@ -74,6 +79,7 @@ class ExcelEditor {
     this.range.e.c = Math.min(Math.max(this.range.e.c + 2, 8), this.range.s.c + MAX_COLS);
 
     this.table = el('table', { class: 'xl' });
+    this.table.style.zoom = this.zoom;
     const head = el('tr', {}, el('th', { class: 'rh' }));
     for (let c = this.range.s.c; c <= this.range.e.c; c++) head.append(el('th', { text: XLSX.utils.encode_col(c) }));
     this.table.append(head);

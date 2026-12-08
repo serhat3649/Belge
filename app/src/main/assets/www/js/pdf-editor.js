@@ -62,6 +62,7 @@ class PdfEditor {
 
     this.box = el('div', { class: 'pdf' });
     $('#view').append(this.box);
+    App.pinch(this.box, (f) => { this.box.style.zoom = f; }, (f) => { this.box.style.zoom = ''; this.setZoom(this.zoom * f); });
     this.obs = new IntersectionObserver((ents) => ents.forEach((e) => e.isIntersecting && this.draw(e.target.page)), { root: $('#view'), rootMargin: '600px' });
     this.layout();
   }

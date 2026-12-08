@@ -35,6 +35,12 @@ class WordEditor {
     this.renderBlocks(this.body, this.box);
     this.box.addEventListener('input', () => { this.dirty = true; });
     $('#view').append(this.box);
+
+    this.zoom = 1;
+    App.pinch(this.box, (f) => { this.box.style.zoom = this.zoom * f; }, (f) => {
+      this.zoom = Math.min(3, Math.max(0.5, this.zoom * f));
+      this.box.style.zoom = this.zoom;
+    });
   }
 
   /* ---------- XML → HTML ---------- */

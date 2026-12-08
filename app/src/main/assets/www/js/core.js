@@ -226,6 +226,25 @@ const App = {
   },
 
   sep() { $('#tools').append(el('span', { class: 'sep' })); },
+
+  /* İki parmakla yakınlaştırma: live(oran) parmaklar hareket ederken, done(oran) bırakınca çağrılır. */
+  pinch(target, live, done) {
+    let d0 = 0;
+    let f = 1;
+    const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    target.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 2) { d0 = dist(e.touches); f = 1; }
+    }, { passive: true });
+    target.addEventListener('touchmove', (e) => {
+      if (!d0 || e.touches.length !== 2) return;
+      e.preventDefault();
+      f = dist(e.touches) / d0;
+      live(f);
+    }, { passive: false });
+    const end = () => { if (d0) { d0 = 0; done(f); } };
+    target.addEventListener('touchend', end);
+    target.addEventListener('touchcancel', end);
+  },
 };
 
 window.App = App;
