@@ -39,6 +39,7 @@ const Bridge = window.Android ? {
     Android.saveEnd(mode, docId || '');
   },
   incoming: () => Android.takeIncoming(),
+  print: (name) => Android.print(name),
 } : {
   blobs: {}, n: 1,
   url(id) { return this.blobs[id]; },
@@ -60,6 +61,7 @@ const Bridge = window.Android ? {
     setTimeout(() => App.onSaved(true, 'İndirildi', null), 0);
   },
   incoming: () => '',
+  print: () => window.print(),
 };
 
 function toB64(u8) {
@@ -222,6 +224,14 @@ const App = {
     $('#menu').innerHTML = '';
     this.menuItem('Farklı kaydet', () => this.save('new'));
     this.menuItem('Paylaş', () => this.save('share'));
+  },
+
+  /* Verilen içeriği yazdırma/PDF ekranına gönderir. */
+  printHtml(node, landscape) {
+    $('#print').innerHTML = '';
+    $('#print').append(node);
+    $('#pageStyle').textContent = `@page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: 12mm; }`;
+    setTimeout(() => Bridge.print(baseName(this.info.name)), 100);
   },
 
   menuItem(text, fn) { $('#menu').append(el('button', { text, onclick: fn })); },

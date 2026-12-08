@@ -11,14 +11,14 @@
 <section id="home">
   <header class="bar"><h1>Belge</h1></header>
   <div class="home-body">
-    <button class="big" id="btnOpen">📂 Dosya aç</button>
+    <div id="recent"></div>
     <div class="grid">
       <button class="alt" id="btnScan">📷 Fotoğraftan PDF</button>
       <button class="alt" id="btnMerge">📑 PDF birleştir</button>
       <button class="alt" id="btnNewDocx">📘 Yeni Word</button>
       <button class="alt" id="btnNewXlsx">📗 Yeni Excel</button>
     </div>
-    <div id="recent"></div>
+    <button class="big" id="btnOpen">📂 Dosya aç</button>
   </div>
 </section>
 
@@ -26,12 +26,14 @@
   <header class="bar">
     <button class="icon" id="btnBack" title="Geri">←</button>
     <div class="title" id="docName"></div>
-    <button class="icon" id="btnSave" title="Kaydet">💾</button>
-    <button class="icon" id="btnMenu" title="Diğer">⋮</button>
   </header>
-  <div id="menu" class="menu" hidden></div>
-  <nav id="tools" class="tools"></nav>
   <main id="view"></main>
+  <div id="menu" class="menu" hidden></div>
+  <footer class="bottom">
+    <nav id="tools" class="tools"></nav>
+    <button class="more" id="btnMenu" title="Diğer">⋮</button>
+    <button class="save" id="btnSave" title="Kaydet">💾</button>
+  </footer>
 </section>
 
 <div id="modal" class="modal" hidden>
@@ -42,6 +44,8 @@
 </div>
 <div id="toast" class="toast" hidden></div>
 <div id="busy" class="busy" hidden><div class="spin"></div></div>
+<div id="print"></div>
+<style id="pageStyle"></style>
 
 <script src="lib/pdf.min.js"></script>
 <script src="lib/pdf-lib.min.js"></script>
@@ -53,6 +57,7 @@
 <script src="js/word-editor.js"></script>
 <script src="js/excel-editor.js"></script>
 <script src="js/scan.js"></script>
+<script src="js/dwg-scene.js"></script>
 <script src="js/dwg-viewer.js"></script>
 <script>App.init();</script>
 </body>

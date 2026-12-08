@@ -1,9 +1,11 @@
-/* DWG / DXF görüntüleyici: libredwg (WebAssembly) ile okur, kanvasa çizer.
-   Kaydırma, yakınlaştırma, katman açma/kapama, uzunluk ölçme, görünümü PDF yapma. */
+/* DWG / DXF görüntüleyici: gezinme, katmanlar, nesne bilgisi ve koordinat, uzunluk/alan ölçme,
+   metraj (katman uzunlukları, blok adetleri → Excel), yazı arama, paftalar, revizyon notu,
+   kayıtlı görünümler, iki çizimi karşılaştırma, görünümü ya da ölçekli PDF. */
 'use strict';
 
 App.editors.dwg = {
   lib: null,
+
   /* Kütüphane klasik betik olarak yüklenir ve wasm baytları elle verilir;
      böylece WebView'in dosya türü (MIME) tahminine bağlı kalmaz. */
   async loadLib() {
@@ -17,417 +19,75 @@ App.editors.dwg = {
     this.lib = window['libredwg-web'].LibreDwg.createByWasmInstance(inst);
     return this.lib;
   },
-  async open(bytes, info) {
+
+  async parse(bytes, name) {
     const lib = await this.loadLib();
     const W = window['libredwg-web'];
-    const dxf = /\.dxf$/i.test(info.name);
-    const dwg = lib.dwg_read_data(bytes, dxf ? W.Dwg_File_Type.DXF : W.Dwg_File_Type.DWG);
+    const dwg = lib.dwg_read_data(bytes, /\.dxf$/i.test(name) ? W.Dwg_File_Type.DXF : W.Dwg_File_Type.DWG);
     if (!dwg) throw new Error('Çizim okunamadı');
-    let db;
-    try { db = lib.convert(dwg); } finally { lib.dwg_free(dwg); }
-    const ed = new DwgViewer(bytes, info, db);
+    try { return new DwgDrawing(lib.convert(dwg)); } finally { lib.dwg_free(dwg); }
+  },
+
+  async open(bytes, info) {
+    const ed = new DwgViewer(bytes, info, await this.parse(bytes, info.name));
     ed.mount();
     return ed;
   },
 };
 
-/* ---------- renkler ---------- */
+const UNIT_NAME = { 1: 'inç', 2: 'ft', 4: 'mm', 5: 'cm', 6: 'm' };
+const MARK = '#ff3b30';
+const fmtNum = (v, d = 2) => v.toLocaleString('tr-TR', { maximumFractionDigits: d });
 
-/* AutoCAD renk indeksi (ACI) → #rrggbb */
-function aciColor(i) {
-  const fixed = { 1: '#ff0000', 2: '#ffff00', 3: '#00ff00', 4: '#00ffff', 5: '#0000ff', 6: '#ff00ff', 7: '#ffffff', 8: '#808080', 9: '#c0c0c0' };
-  if (fixed[i]) return fixed[i];
-  if (i >= 250) return '#' + [51, 91, 132, 173, 214, 255][i - 250].toString(16).padStart(2, '0').repeat(3);
-  if (i < 10) return '#ffffff';
-  const h = Math.floor((i - 10) / 10) * 15;
-  const j = (i - 10) % 10;
-  const v = [1, 1, 0.8, 0.8, 0.6, 0.6, 0.5, 0.5, 0.3, 0.3][j];
-  const s = j % 2 ? 0.5 : 1;
-  const f = (n) => { const k = (n + h / 60) % 6; return Math.round(255 * (v - v * s * Math.max(0, Math.min(k, 4 - k, 1)))); };
-  return '#' + [f(5), f(3), f(1)].map((x) => x.toString(16).padStart(2, '0')).join('');
-}
-
-const trueColor = (c) => '#' + (c & 0xffffff).toString(16).padStart(6, '0');
-
-/* ---------- 2B dönüşüm matrisi [a,b,c,d,e,f]: x' = a x + c y + e, y' = b x + d y + f ---------- */
-
-const I = [1, 0, 0, 1, 0, 0];
-const mul = (m, n) => [
-  m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
-  m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
-  m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5],
-];
-const tr = (x, y) => [1, 0, 0, 1, x, y];
-const rot = (a) => [Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), 0, 0];
-const scl = (x, y) => [x, 0, 0, y, 0, 0];
-const ap = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
-const MIRROR = scl(-1, 1);   // OCS'de z=-1 (aynalanmış) nesneler
-
-/* ---------- eğri parçalama ---------- */
-
-function arcPts(cx, cy, r, a0, a1, ccw = true) {
-  if (!ccw) [a0, a1] = [a1, a0];
-  let sweep = a1 - a0;
-  while (sweep <= 0) sweep += Math.PI * 2;
-  const n = Math.max(8, Math.ceil(sweep / (Math.PI / 32)));
-  const out = [];
-  for (let i = 0; i <= n; i++) { const a = a0 + (sweep * i) / n; out.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
-  return ccw ? out : out.reverse();
-}
-
-function ellipsePts(cx, cy, mx, my, ratio, t0 = 0, t1 = Math.PI * 2) {
-  let sweep = t1 - t0;
-  while (sweep <= 0) sweep += Math.PI * 2;
-  const n = Math.max(16, Math.ceil(sweep / (Math.PI / 32)));
-  const out = [];
-  for (let i = 0; i <= n; i++) {
-    const t = t0 + (sweep * i) / n;
-    const c = Math.cos(t);
-    const s = Math.sin(t) * ratio;
-    out.push([cx + mx * c - my * s, cy + my * c + mx * s]);
-  }
-  return out;
-}
-
-/* Çıkıntılı (bulge) çoklu çizgi köşeleri → nokta listesi */
-function bulgePts(verts, closed) {
-  const out = [];
-  const n = verts.length;
-  for (let i = 0; i < n; i++) {
-    const p = verts[i];
-    out.push([p.x, p.y]);
-    if (i === n - 1 && !closed) break;
-    const q = verts[(i + 1) % n];
-    const b = p.bulge || 0;
-    if (Math.abs(b) > 1e-9) {
-      const th = 4 * Math.atan(b);
-      const dx = q.x - p.x;
-      const dy = q.y - p.y;
-      const d = Math.hypot(dx, dy);
-      if (d < 1e-12) continue;
-      const r = d / (2 * Math.sin(th / 2));
-      const h = r * Math.cos(th / 2);
-      const cx = (p.x + q.x) / 2 - (h * dy) / d;
-      const cy = (p.y + q.y) / 2 + (h * dx) / d;
-      const a0 = Math.atan2(p.y - cy, p.x - cx);
-      const seg = Math.max(4, Math.ceil(Math.abs(th) / (Math.PI / 32)));
-      for (let k = 1; k < seg; k++) {
-        const a = a0 + (th * k) / seg;
-        out.push([cx + Math.abs(r) * Math.cos(a), cy + Math.abs(r) * Math.sin(a)]);
-      }
-    }
-  }
-  if (closed && out.length) out.push(out[0]);
-  return out;
-}
-
-/* B-spline (de Boor); ağırlık varsa rasyonel. */
-function splinePts(deg, knots, ctrl, weights) {
-  const n = ctrl.length;
-  if (!knots || knots.length !== n + deg + 1) return ctrl.map((p) => [p.x, p.y]);
-  const w = weights && weights.length === n ? weights : null;
-  const lo = knots[deg];
-  const hi = knots[n];
-  const steps = Math.max(20, n * 8);
-  const out = [];
-  for (let s = 0; s <= steps; s++) {
-    const t = lo + ((hi - lo) * s) / steps;
-    let k = deg;
-    while (k < n - 1 && t >= knots[k + 1]) k++;
-    const d = [];
-    for (let j = 0; j <= deg; j++) {
-      const p = ctrl[k - deg + j];
-      const wj = w ? w[k - deg + j] : 1;
-      d.push([p.x * wj, p.y * wj, wj]);
-    }
-    for (let r = 1; r <= deg; r++) {
-      for (let j = deg; j >= r; j--) {
-        const i = k - deg + j;
-        const den = knots[i + deg + 1 - r] - knots[i];
-        const a = den ? (t - knots[i]) / den : 0;
-        for (let c = 0; c < 3; c++) d[j][c] = (1 - a) * d[j - 1][c] + a * d[j][c];
-      }
-    }
-    out.push([d[deg][0] / d[deg][2], d[deg][1] / d[deg][2]]);
-  }
-  return out;
-}
-
-/* Uydurma noktalarından geçen yumuşak eğri (Catmull-Rom). */
-function fitPts(pts) {
-  if (pts.length < 3) return pts.map((p) => [p.x, p.y]);
-  const P = pts.map((p) => [p.x, p.y]);
-  const out = [];
-  for (let i = 0; i < P.length - 1; i++) {
-    const p0 = P[Math.max(0, i - 1)], p1 = P[i], p2 = P[i + 1], p3 = P[Math.min(P.length - 1, i + 2)];
-    for (let k = 0; k < 10; k++) {
-      const t = k / 10, t2 = t * t, t3 = t2 * t;
-      out.push([0, 1].map((c) => 0.5 * (2 * p1[c] + (-p0[c] + p2[c]) * t + (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * t2 + (-p0[c] + 3 * p1[c] - 3 * p2[c] + p3[c]) * t3)));
-    }
-  }
-  out.push(P[P.length - 1]);
-  return out;
-}
-
-/* MTEXT/TEXT biçim kodlarını temizler. */
-function cleanText(s) {
-  return String(s || '')
-    .replace(/\\P/g, '\n').replace(/\\~/g, ' ')
-    .replace(/\\S([^;]*?)[\^#/]([^;]*);/g, '$1/$2')
-    .replace(/\\[ACcFfHhQqTtWwp][^;]*;/g, '')
-    .replace(/\\[LlOoKkNX]/g, '')
-    .replace(/\\U\+([0-9A-Fa-f]{4})/g, (m, h) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/(?<!\\)[{}]/g, '').replace(/\\([\\{}])/g, '$1')
-    .replace(/%%[cC]/g, 'Ø').replace(/%%[dD]/g, '°').replace(/%%[pP]/g, '±').replace(/%%%/g, '%').replace(/%%[uUoO]/g, '');
-}
-
-/* ---------- görüntüleyici ---------- */
+/* Dosyaya özel küçük kayıtlar (notlar, görünümler) */
+const DwgStore = {
+  get(key) { try { return JSON.parse(localStorage.getItem(key)) || []; } catch { return []; } },
+  set(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { App.toast('Telefonda yer kalmadı'); } },
+};
 
 class DwgViewer {
-  constructor(bytes, info, db) {
+  constructor(bytes, info, dwg) {
     this.bytes = bytes;
     this.mime = /\.dxf$/i.test(info.name) ? 'image/vnd.dxf' : 'image/vnd.dwg';
     this.readOnly = true;
     this.dirty = false;
+    this.dwg = dwg;
+    this.space = dwg.model;
     this.dark = true;
-    this.measure = null;     // null = kapalı, [] = ölçüm noktaları
-    this.units = { 1: 'inç', 2: 'ft', 4: 'mm', 5: 'cm', 6: 'm' }[db.header.INSUNITS] || 'birim';
-    this.compile(db);
-  }
-
-  /* Çizim veritabanını katman+renk gruplarına (Path2D) ve yazılara çevirir. */
-  compile(db) {
-    this.layers = new Map();
-    for (const l of db.tables.LAYER.entries) {
-      this.layers.set(l.name, { name: l.name, on: !l.off && !l.frozen, color: l.colorIndex > 0 && l.colorIndex < 256 ? aciColor(l.colorIndex) : trueColor(l.color ?? 0xffffff) });
-    }
-    this.blocks = new Map();
-    this.blocksByHandle = new Map();
-    for (const b of db.tables.BLOCK_RECORD.entries) { this.blocks.set(b.name, b); this.blocksByHandle.set(b.handle, b); }
-    const ms = [...this.blocks.values()].find((b) => /^\*model_space$/i.test(b.name));
-    const msHandle = ms ? ms.handle : null;
-
-    this.groups = new Map();
-    this.texts = [];
-    this.snaps = [];
-    this.box = [Infinity, Infinity, -Infinity, -Infinity];
-    const top = db.entities.filter((e) => !msHandle || e.ownerBlockRecordSoftId === msHandle);
-    for (const e of top) {
-      try { this.emit(e, I, { layer: '0', color: '#ffffff' }, 0); } catch (err) { console.warn(e.type, err); }
-    }
-    if (!isFinite(this.box[0])) this.box = [0, 0, 100, 100];
-    this.buildSnapIndex();
-  }
-
-  layerOf(e, inh) { return !e.layer || e.layer === '0' ? inh.layer : e.layer; }
-
-  colorOf(e, inh, layer) {
-    const ci = e.colorIndex;
-    if (ci === 0) return inh.color;
-    if (ci > 0 && ci < 256) return aciColor(ci);
-    if (ci === 256 || ci === undefined) {
-      if (e.color != null && ci === undefined) return trueColor(e.color);
-      return this.layers.get(layer)?.color || '#ffffff';
-    }
-    return e.color != null ? trueColor(e.color) : '#ffffff';
-  }
-
-  group(layer, color) {
-    const k = layer + '|' + color;
-    let g = this.groups.get(k);
-    if (!g) { g = { layer, color, line: new Path2D(), fill: new Path2D(), soft: new Path2D(), hasFill: false, hasSoft: false }; this.groups.set(k, g); }
-    return g;
-  }
-
-  grow(x, y) {
-    const b = this.box;
-    if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y;
-  }
-
-  line(g, m, pts, snapAll) {
-    if (pts.length < 2) return;
-    pts.forEach(([x, y], i) => {
-      const [X, Y] = ap(m, x, y);
-      if (!isFinite(X) || !isFinite(Y)) return;
-      if (i) g.line.lineTo(X, Y); else g.line.moveTo(X, Y);
-      this.grow(X, Y);
-      if (snapAll || i === 0 || i === pts.length - 1) this.snaps.push(X, Y);
-    });
-  }
-
-  area(g, m, rings, soft) {
-    const path = soft ? g.soft : g.fill;
-    for (const r of rings) {
-      r.forEach(([x, y], i) => { const [X, Y] = ap(m, x, y); if (i) path.lineTo(X, Y); else path.moveTo(X, Y); this.grow(X, Y); });
-      path.closePath();
-    }
-    if (soft) g.hasSoft = true; else g.hasFill = true;
-  }
-
-  text(m, layer, color, str, x, y, h, angle, opts = {}) {
-    str = cleanText(str);
-    if (!str.trim() || !(h > 0)) return;
-    const [X, Y] = ap(m, x, y);
-    const [dx, dy] = [m[0] * Math.cos(angle) + m[2] * Math.sin(angle), m[1] * Math.cos(angle) + m[3] * Math.sin(angle)];
-    const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
-    this.texts.push({ layer, color, str: str.split('\n'), x: X, y: Y, h: h * k, rot: Math.atan2(dy, dx), wf: opts.wf || 1, ha: opts.ha || 'left', va: opts.va || 'alphabetic', ls: opts.ls || 1.667 });
-    this.grow(X, Y);
-  }
-
-  emit(e, m, inh, depth) {
-    if (depth > 20 || e.isVisible === false) return;
-    const layer = this.layerOf(e, inh);
-    const color = this.colorOf(e, inh, layer);
-    const g = () => this.group(layer, color);
-    const ocs = e.extrusionDirection && e.extrusionDirection.z < 0 ? mul(m, MIRROR) : m;
-    const P = (p) => [p.x, p.y];
-
-    switch (e.type) {
-      case 'LINE': this.line(g(), m, [P(e.startPoint), P(e.endPoint)]); break;
-      case 'CIRCLE': this.line(g(), ocs, arcPts(e.center.x, e.center.y, e.radius, 0, Math.PI * 2)); break;
-      case 'ARC': this.line(g(), ocs, arcPts(e.center.x, e.center.y, e.radius, e.startAngle, e.endAngle)); break;
-      case 'ELLIPSE': this.line(g(), m, ellipsePts(e.center.x, e.center.y, e.majorAxisEndPoint.x, e.majorAxisEndPoint.y, e.axisRatio, e.startAngle, e.endAngle)); break;
-      case 'LWPOLYLINE': this.line(g(), ocs, bulgePts(e.vertices, (e.flag & 1) === 1), true); break;
-      case 'POLYLINE2D': {
-        let v = e.vertices || [];
-        if (v.some((p) => p.flag & 8)) v = v.filter((p) => p.flag & 8); else v = v.filter((p) => !(p.flag & 16));
-        this.line(g(), ocs, bulgePts(v, (e.flag & 1) === 1), true);
-        break;
-      }
-      case 'POLYLINE3D': {
-        const v = (e.vertices || []).map(P);
-        if (e.flag & 1 && v.length) v.push(v[0]);
-        this.line(g(), m, v, true);
-        break;
-      }
-      case 'SPLINE':
-        this.line(g(), m, e.controlPoints?.length ? splinePts(e.degree, e.knots, e.controlPoints, e.weights) : fitPts(e.fitPoints || []));
-        break;
-      case 'POINT': {
-        const [x, y] = P(e.position);
-        this.snaps.push(...ap(m, x, y));
-        this.grow(...ap(m, x, y));
-        break;
-      }
-      case 'SOLID': case 'TRACE':
-        this.area(g(), ocs, [[P(e.corner1), P(e.corner2), P(e.corner4 || e.corner3), P(e.corner3)]]);
-        break;
-      case '3DFACE': this.line(g(), m, [P(e.corner1), P(e.corner2), P(e.corner3), P(e.corner4), P(e.corner1)]); break;
-      case 'LEADER': this.line(g(), m, (e.vertices || []).map(P)); break;
-      case 'MLINE': this.line(g(), m, (e.vertices || []).map((v) => P(v.vertex))); break;
-      case 'HATCH': {
-        const rings = (e.boundaryPaths || []).map((bp) => this.hatchRing(bp)).filter((r) => r.length > 2);
-        if (rings.length) this.area(g(), ocs, rings, !e.solidFill);
-        break;
-      }
-      case 'TEXT': case 'ATTRIB': {
-        const tx = e.type === 'ATTRIB' ? e.text : e;
-        if (!tx || (e.flags & 1)) break;   // gizli öznitelik
-        const aligned = (tx.halign || tx.valign) && tx.endPoint && (tx.endPoint.x || tx.endPoint.y);
-        const pos = aligned ? tx.endPoint : tx.startPoint;
-        const ha = ['left', 'center', 'right', 'left', 'center', 'left'][tx.halign] || 'left';
-        const va = tx.halign === 4 ? 'middle' : ['alphabetic', 'bottom', 'middle', 'top'][tx.valign] || 'alphabetic';
-        this.text(ocs, layer, color, tx.text, pos.x, pos.y, tx.textHeight, tx.rotation || 0, { wf: tx.xScale || 1, ha, va });
-        break;
-      }
-      case 'MTEXT': {
-        const ap9 = e.attachmentPoint || 1;
-        const ha = ['left', 'center', 'right'][(ap9 - 1) % 3];
-        const va = ['top', 'middle', 'bottom'][Math.floor((ap9 - 1) / 3)];
-        const ang = e.direction && (e.direction.x || e.direction.y) ? Math.atan2(e.direction.y, e.direction.x) : e.rotation || 0;
-        this.text(m, layer, color, e.text, e.insertionPoint.x, e.insertionPoint.y, e.textHeight, ang, { ha, va: 'mtext-' + va, ls: 1.667 * (e.lineSpacing || 1) });
-        break;
-      }
-      case 'INSERT': {
-        const b = this.blocks.get(e.name);
-        if (b && b.entities) {
-          const base = b.basePoint || { x: 0, y: 0 };
-          const ip = e.insertionPoint;
-          const inner = { layer, color };
-          for (let r = 0; r < Math.max(1, e.rowCount || 1); r++) {
-            for (let c = 0; c < Math.max(1, e.columnCount || 1); c++) {
-              const bm = [tr(ip.x, ip.y), rot(e.rotation || 0), tr(c * (e.columnSpacing || 0), r * (e.rowSpacing || 0)), scl(e.xScale || 1, e.yScale || 1), tr(-base.x, -base.y)]
-                .reduce(mul, ocs);
-              for (const be of b.entities) if (be.type !== 'ATTDEF') this.emit(be, bm, inner, depth + 1);
-            }
-          }
-        }
-        for (const a of e.attribs || []) this.emit(a, m, { layer, color }, depth + 1);
-        break;
-      }
-      case 'DIMENSION': {
-        const b = this.blocks.get(e.name);
-        if (b && b.entities) for (const be of b.entities) this.emit(be, m, { layer, color }, depth + 1);
-        break;
-      }
-      case 'ACAD_TABLE': {
-        const b = this.blocksByHandle.get(e.blockRecordHandle);
-        const d = e.directionVector || { x: 1, y: 0 };
-        const bm = mul(mul(m, tr(e.startPoint.x, e.startPoint.y)), rot(Math.atan2(d.y, d.x)));
-        if (b && b.entities) for (const be of b.entities) this.emit(be, bm, { layer, color }, depth + 1);
-        break;
-      }
-      default: break;   // XLINE, RAY, VIEWPORT, 3DSOLID, REGION, IMAGE, WIPEOUT… çizilmez
-    }
-  }
-
-  hatchRing(bp) {
-    if (bp.vertices) return bulgePts(bp.vertices, true);
-    const out = [];
-    for (const ed of bp.edges || []) {
-      let pts = [];
-      if (ed.type === 1) pts = [[ed.start.x, ed.start.y], [ed.end.x, ed.end.y]];
-      else if (ed.type === 2) pts = arcPts(ed.center.x, ed.center.y, ed.radius, ed.startAngle, ed.endAngle, ed.isCCW !== false);
-      else if (ed.type === 3) pts = ellipsePts(ed.center.x, ed.center.y, ed.end.x, ed.end.y, ed.lengthOfMinorAxis, ed.startAngle, ed.endAngle);
-      else if (ed.type === 4) pts = splinePts(ed.degree, ed.knots, ed.controlPoints || [], ed.weights);
-      out.push(...pts);
-    }
-    return out;
-  }
-
-  /* Ölçüm için uç noktaları ızgaraya yerleştirir. */
-  buildSnapIndex() {
-    const [x0, y0, x1, y1] = this.box;
-    this.cell = Math.max(x1 - x0, y1 - y0) / 256 || 1;
-    this.grid = new Map();
-    for (let i = 0; i < this.snaps.length; i += 2) {
-      const k = Math.floor(this.snaps[i] / this.cell) + ',' + Math.floor(this.snaps[i + 1] / this.cell);
-      let a = this.grid.get(k);
-      if (!a) this.grid.set(k, (a = []));
-      a.push(i);
-    }
-  }
-
-  snapNear(x, y, r) {
-    let best = null;
-    let bd = r;
-    const n = Math.ceil(r / this.cell);
-    const cx = Math.floor(x / this.cell);
-    const cy = Math.floor(y / this.cell);
-    for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
-      for (const k of this.grid.get(cx + i + ',' + (cy + j)) || []) {
-        const d = Math.hypot(this.snaps[k] - x, this.snaps[k + 1] - y);
-        if (d < bd) { bd = d; best = [this.snaps[k], this.snaps[k + 1]]; }
-      }
-    }
-    return best;
+    this.mode = 'pan';
+    this.pts = [];              // ölçme/alan noktaları
+    this.compare = null;        // karşılaştırılan ikinci çizimin modeli
+    this.flash = null;          // aramada bulunan yazının konumu
+    this.unit = UNIT_NAME[dwg.unitCode] || 'birim';
+    const id = info.uri || info.name;
+    this.keys = { notes: 'dwgnot:' + id, views: 'dwggor:' + id };
+    this.notes = DwgStore.get(this.keys.notes);
   }
 
   /* ---------- arayüz ---------- */
 
   mount() {
+    const M = (t, m) => App.tool(t, () => this.setMode(m), 'mode');
+    M('✋ Gez', 'pan').classList.add('on');
+    M('👆 Seç', 'info');
+    M('📏 Ölç', 'measure');
+    M('⬠ Alan', 'area');
+    App.tool('✏ Not', () => this.noteUi(), 'mode');
+    App.sep();
     App.tool('⤢ Tümü', () => { this.fit(); this.draw(); });
-    App.tool('🗂 Katmanlar', () => this.layerUi());
-    this.btnMeasure = App.tool('📏 Ölç', () => {
-      this.measure = this.measure ? null : [];
-      this.btnMeasure.classList.toggle('on', !!this.measure);
-      if (this.measure) App.toast('İki noktaya dokun (uç noktalara yapışır)');
-      this.draw();
-    });
-    App.tool('◑ Zemin', () => { this.dark = !this.dark; this.draw(); });
-    App.menuItem('Görünümü PDF yap', () => this.exportPdf());
+    App.tool('🗂 Katman', () => this.layerUi());
+    App.tool('📊 Metraj', () => this.metrajUi());
+    App.tool('🔍 Ara', () => this.searchUi());
+    App.tool('📌 Görünüm', () => this.viewsUi());
+    if (this.dwg.layouts.length) App.tool('📄 Pafta', () => this.layoutUi());
+
+    $('#menu').innerHTML = '';
+    App.menuItem('Paylaş', () => App.save('share'));
+    App.menuItem('Görünümü PDF yap', () => this.exportView());
+    App.menuItem('Ölçekli PDF (A4/A3)', () => this.scaledPdfUi());
+    App.menuItem('İki çizimi karşılaştır', () => this.compareUi());
+    App.menuItem('Zemin: koyu / açık', () => { this.dark = !this.dark; this.draw(); });
     $('#btnSave').hidden = true;
-    $('#menu').querySelector('button').hidden = true;   // "Farklı kaydet" görüntüleyicide gereksiz
 
     this.canvas = el('canvas', { class: 'cad' });
     $('#view').append(this.canvas);
@@ -446,6 +106,24 @@ class DwgViewer {
 
   async build() { return this.bytes; }
 
+  setMode(m) {
+    if (m !== 'pan' && m !== 'note' && this.space !== this.dwg.model) {
+      App.toast('Bu araç için önce "Model"e geç (📄 Pafta)');
+      return this.setModeButton('pan');
+    }
+    this.mode = m;
+    this.pts = [];
+    const hint = { info: 'Bir çizgiye ya da bloğa dokun', measure: 'İki noktaya dokun (uç noktalara yapışır)', area: 'Köşelere sırayla dokun, bitirmek için ilk noktaya dokun' }[m];
+    if (hint) App.toast(hint);
+    this.draw();
+  }
+
+  setModeButton(m) {
+    App.select('mode', [...document.querySelectorAll('#tools [data-g="mode"]')][0]);
+    this.mode = m;
+    this.draw();
+  }
+
   layoutCanvas() {
     const v = $('#view');
     this.W = v.clientWidth;
@@ -458,14 +136,15 @@ class DwgViewer {
     if (this.s) this.draw();
   }
 
-  fit() {
-    const [x0, y0, x1, y1] = this.box;
+  fit(box = this.space.box) {
+    const [x0, y0, x1, y1] = box;
     this.s = Math.min(this.W / ((x1 - x0) || 1), this.H / ((y1 - y0) || 1)) * 0.92;
     this.tx = this.W / 2 - ((x0 + x1) / 2) * this.s;
     this.ty = this.H / 2 + ((y0 + y1) / 2) * this.s;
   }
 
   toWorld(X, Y) { return [(X - this.tx) / this.s, (this.ty - Y) / this.s]; }
+  toScreen(x, y) { return [x * this.s + this.tx, this.ty - y * this.s]; }
 
   zoomAt(X, Y, f) {
     const [wx, wy] = this.toWorld(X, Y);
@@ -480,6 +159,7 @@ class DwgViewer {
     let last = null;
     let moved = 0;
     let lastTap = 0;
+    let drag = null;   // not modunda çizilen bulut/ok
     const pos = (e) => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     const state = () => {
       const a = [...pts.values()];
@@ -490,12 +170,16 @@ class DwgViewer {
       c.setPointerCapture(e.pointerId);
       pts.set(e.pointerId, pos(e));
       last = state();
-      if (pts.size === 1) moved = 0;
+      if (pts.size === 1) {
+        moved = 0;
+        if (this.mode === 'note' && this.noteKind !== 'text') drag = { kind: this.noteKind, a: this.toWorld(...pos(e)), b: this.toWorld(...pos(e)) };
+      } else drag = null;
     });
     c.addEventListener('pointermove', (e) => {
       if (!pts.has(e.pointerId)) return;
       pts.set(e.pointerId, pos(e));
       const s = state();
+      if (drag && pts.size === 1) { drag.b = this.toWorld(s.x, s.y); this.preview = drag; moved += 1; this.schedule(); return; }
       if (pts.size >= 2 && last.d) this.zoomAt(s.x, s.y, s.d / last.d);
       this.tx += s.x - last.x;
       this.ty += s.y - last.y;
@@ -508,10 +192,18 @@ class DwgViewer {
       const single = pts.size === 1;
       pts.delete(e.pointerId);
       last = pts.size ? state() : null;
+      if (drag) {
+        const d = drag;
+        drag = null;
+        this.preview = null;
+        if (single && moved > 2 && Math.hypot(...this.toScreen(...d.a).map((v, i) => v - this.toScreen(...d.b)[i])) > 12) this.addNote(d);
+        else this.draw();
+        return;
+      }
       if (!single || moved > 8) return;
       const [X, Y] = pos(e);
+      if (this.mode !== 'pan') return this.tap(X, Y);
       const now = Date.now();
-      if (this.measure) return this.measureTap(X, Y);
       if (now - lastTap < 300) { this.zoomAt(X, Y, 2); this.draw(); lastTap = 0; } else lastTap = now;
     };
     c.addEventListener('pointerup', up);
@@ -519,18 +211,229 @@ class DwgViewer {
     c.addEventListener('wheel', (e) => { e.preventDefault(); const [X, Y] = pos(e); this.zoomAt(X, Y, e.deltaY < 0 ? 1.2 : 1 / 1.2); this.schedule(); }, { passive: false });
   }
 
-  measureTap(X, Y) {
+  visible = (layer) => !this.dwg.layers.has(layer) || this.dwg.layers.get(layer).on;
+
+  /* Dokunulan nokta: uç noktaya yapıştırılmış dünya koordinatı */
+  snapped(X, Y) {
     const [wx, wy] = this.toWorld(X, Y);
-    const p = this.snapNear(wx, wy, 22 / this.s) || [wx, wy];
-    if (this.measure.length >= 2) this.measure = [];
-    this.measure.push(p);
-    if (this.measure.length === 2) {
-      const [[ax, ay], [bx, by]] = this.measure;
-      const f = (v) => v.toLocaleString('tr-TR', { maximumFractionDigits: 2 });
-      App.toast(`Uzunluk: ${f(Math.hypot(bx - ax, by - ay))} ${this.units}  (ΔX ${f(Math.abs(bx - ax))}, ΔY ${f(Math.abs(by - ay))})`);
+    return this.space.snapNear(wx, wy, 22 / this.s) || [wx, wy];
+  }
+
+  tap(X, Y) {
+    if (this.mode === 'info') return this.info(X, Y);
+    if (this.mode === 'note') return this.addTextNote(this.toWorld(X, Y));
+    const p = this.snapped(X, Y);
+    if (this.mode === 'measure') {
+      if (this.pts.length >= 2) this.pts = [];
+      this.pts.push(p);
+      if (this.pts.length === 2) {
+        const [[ax, ay], [bx, by]] = this.pts;
+        App.toast(`Uzunluk: ${fmtNum(Math.hypot(bx - ax, by - ay))} ${this.unit}  (ΔX ${fmtNum(Math.abs(bx - ax))}, ΔY ${fmtNum(Math.abs(by - ay))})`);
+      }
+    } else if (this.mode === 'area') {
+      if (this.closed) { this.pts = []; this.closed = false; }
+      const first = this.pts[0];
+      if (first && this.pts.length > 2 && Math.hypot(...this.toScreen(...first).map((v, i) => v - [X, Y][i])) < 24) {
+        this.closed = true;
+        const per = this.pts.reduce((s, q, i) => s + Math.hypot(q[0] - this.pts[(i + 1) % this.pts.length][0], q[1] - this.pts[(i + 1) % this.pts.length][1]), 0);
+        const mm2 = polyArea(this.pts) * this.dwg.unitMm ** 2;
+        App.toast(`Alan: ${fmtNum(mm2 / 1e6, 3)} m²   Çevre: ${fmtNum((per * this.dwg.unitMm) / 1000, 3)} m`);
+      } else this.pts.push(p);
     }
     this.draw();
   }
+
+  /* ---------- nesne bilgisi ---------- */
+
+  async info(X, Y) {
+    const [wx, wy] = this.toWorld(X, Y);
+    const o = this.space.pick(wx, wy, 14 / this.s, this.visible);
+    const coord = `X: ${fmtNum(wx, 3)}   Y: ${fmtNum(wy, 3)}`;
+    if (!o) return App.toast('Nesne yok — ' + coord);
+    this.hl = o;
+    this.draw();
+    const TYPE = { LINE: 'Çizgi', LWPOLYLINE: 'Çoklu çizgi', POLYLINE2D: 'Çoklu çizgi', POLYLINE3D: '3B çoklu çizgi', ARC: 'Yay', CIRCLE: 'Daire', ELLIPSE: 'Elips', SPLINE: 'Eğri', '3DFACE': 'Yüzey', LEADER: 'Kılavuz çizgi', MLINE: 'Çoklu hat' };
+    const rows = [['Tür', TYPE[o.type] || o.type], ['Katman', o.layer], ['Uzunluk', `${fmtNum(o.len, 3)} ${this.unit}`]];
+    if (o.type === 'CIRCLE') rows.push(['Çap', `${fmtNum(o.len / Math.PI, 3)} ${this.unit}`]);
+    if (o.block) rows.push(['Blok', o.block]);
+    rows.push(['Koordinat', coord]);
+    const body = el('div', { class: 'kv' }, ...rows.map(([k, v]) => el('div', {}, el('b', { text: k }), el('span', { text: v }))));
+    const r = await App.modal(body, [{ text: 'Katmanı gizle', value: 'hide' }, { text: 'Katman metrajı', value: 'sum' }, { text: 'Kapat', value: null, primary: true }]);
+    this.hl = null;
+    const layer = this.dwg.layers.get(o.layer);
+    if (r === 'hide' && layer) layer.on = false;
+    this.draw();
+    if (r === 'sum') this.metrajUi(o.layer);
+  }
+
+  /* ---------- metraj ---------- */
+
+  async metrajUi(onlyLayer) {
+    const k = this.dwg.unitMm / 1000;   // çizim birimi → metre
+    const len = new Map();
+    for (const o of this.dwg.model.objs) {
+      if (onlyLayer ? o.layer !== onlyLayer : !this.visible(o.layer)) continue;
+      const a = len.get(o.layer) || { m: 0, n: 0 };
+      a.m += o.len * k;
+      a.n++;
+      len.set(o.layer, a);
+    }
+    const blocks = new Map();
+    for (const [key, n] of this.dwg.model.blockCount) {
+      const [name, layer] = key.split('\u0000');
+      if (onlyLayer ? layer !== onlyLayer : !this.visible(layer)) continue;
+      blocks.set(name, (blocks.get(name) || 0) + n);
+    }
+    const L = [...len.entries()].sort((a, b) => b[1].m - a[1].m);
+    const B = [...blocks.entries()].sort((a, b) => b[1] - a[1]);
+    const table = (head, rows) => el('table', { class: 'mt' }, el('tr', {}, ...head.map((h) => el('th', { text: h }))),
+      ...rows.map((r) => el('tr', {}, ...r.map((c, i) => el('td', { text: c, class: i ? 'num' : '' })))));
+    const body = el('div', { class: 'metraj' },
+      el('label', { text: onlyLayer ? `"${onlyLayer}" katmanı` : 'Açık katmanlar (kapattıklarını saymaz)' }),
+      el('h3', { text: 'Uzunluklar' }),
+      table(['Katman', 'Uzunluk (m)', 'Nesne'], L.map(([n, a]) => [n, fmtNum(a.m), String(a.n)])),
+      el('h3', { text: 'Bloklar' }),
+      B.length ? table(['Blok', 'Adet'], B.map(([n, c]) => [n, String(c)])) : el('p', { class: 'hint', text: 'Blok yok' }));
+    if (this.dwg.unitCode !== 4 && this.dwg.unitCode !== 5 && this.dwg.unitCode !== 6) {
+      body.prepend(el('p', { class: 'hint', text: 'Çizim birimi belirtilmemiş; 1 birim = 1 mm kabul edildi.' }));
+    }
+    if ((await App.modal(body, [{ text: 'Kapat', value: null }, { text: 'Excel\'e aktar', value: 'xls', primary: true }])) !== 'xls') return;
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Katman', 'Uzunluk (m)', 'Nesne sayısı'], ...L.map(([n, a]) => [n, Math.round(a.m * 100) / 100, a.n])]), 'Uzunluklar');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Blok', 'Adet'], ...B]), 'Bloklar');
+    App.exportFile(baseName(App.info.name) + '_metraj.xlsx', MIME.xlsx, new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })));
+  }
+
+  /* ---------- yazı arama ---------- */
+
+  async searchUi() {
+    const q = await App.ask('Çizimde yazı ara', this.lastQ || '', 'Örn: Ø50, WC, Kazan');
+    if (!q) return;
+    this.lastQ = q;
+    const n = q.toLocaleLowerCase('tr');
+    const hits = this.dwg.model.texts.filter((t) => this.visible(t.layer) && t.str.join(' ').toLocaleLowerCase('tr').includes(n)).slice(0, 60);
+    if (!hits.length) return App.toast('Bulunamadı');
+    const t = hits.length === 1 ? hits[0] : await App.choose(`${hits.length}${hits.length === 60 ? '+' : ''} sonuç`,
+      hits.map((h) => ({ text: h.str.join(' ').slice(0, 60) + (h.block ? `  (${h.block})` : ''), value: h })));
+    if (!t) return;
+    if (this.space !== this.dwg.model) { this.space = this.dwg.model; }
+    this.s = 40 / t.h;
+    this.tx = this.W / 2 - t.x * this.s;
+    this.ty = this.H / 2 + t.y * this.s;
+    this.flash = [t.x, t.y];
+    this.draw();
+    setTimeout(() => { this.flash = null; this.draw(); }, 2500);
+  }
+
+  /* ---------- revizyon notu ---------- */
+
+  async noteUi() {
+    const r = await App.choose('Revizyon notu (kırmızı)', [
+      { text: '☁ Bulut — parmağınla alan çiz', value: 'cloud' },
+      { text: '➚ Ok — parmağınla çiz', value: 'arrow' },
+      { text: 'A Yazı — yere dokun', value: 'text' },
+      { text: '↶ Son notu sil', value: 'undo' },
+      { text: '🗑 Tüm notları sil', value: 'clear' },
+    ]);
+    if (r === 'undo') { this.notes.pop(); this.saveNotes(); }
+    if (r === 'clear' && (await App.confirm('Bu çizimdeki tüm notlar silinsin mi?'))) { this.notes = []; this.saveNotes(); }
+    if (r === 'cloud' || r === 'arrow' || r === 'text') {
+      if (this.space !== this.dwg.model) { App.toast('Notlar modelde eklenir'); this.space = this.dwg.model; this.fit(); }
+      this.noteKind = r;
+      this.mode = 'note';
+      App.toast(r === 'text' ? 'Yazının yerine dokun' : 'Parmağını sürükleyerek çiz; iki parmakla gezinebilirsin');
+    } else this.setModeButton('pan');
+    this.draw();
+  }
+
+  addNote(d) {
+    this.notes.push({ kind: d.kind, a: d.a, b: d.b });
+    this.saveNotes();
+  }
+
+  async addTextNote(p) {
+    const str = await App.ask('Not yazısı');
+    if (!str) return;
+    this.notes.push({ kind: 'text', a: p, str, h: 16 / this.s });
+    this.saveNotes();
+  }
+
+  saveNotes() { DwgStore.set(this.keys.notes, this.notes); this.draw(); }
+
+  /* ---------- görünümler, paftalar, katmanlar ---------- */
+
+  async viewsUi() {
+    const list = DwgStore.get(this.keys.views);
+    const r = await App.choose('Kayıtlı görünümler', [
+      ...list.map((v, i) => ({ text: '📌 ' + v.name, value: { go: i } })),
+      { text: '＋ Şu anki görünümü kaydet', value: { add: 1 } },
+      ...(list.length ? [{ text: '🗑 Bir görünümü sil', value: { del: 1 } }] : []),
+    ]);
+    if (!r) return;
+    if (r.add) {
+      const name = await App.ask('Görünüm adı', `Görünüm ${list.length + 1}`);
+      if (!name) return;
+      const [cx, cy] = this.toWorld(this.W / 2, this.H / 2);
+      list.push({ name, cx, cy, span: this.W / this.s, layout: this.space.name || null });
+      DwgStore.set(this.keys.views, list);
+      return App.toast('Kaydedildi');
+    }
+    if (r.del) {
+      const i = await App.choose('Silinecek görünüm', list.map((v, k) => ({ text: v.name, value: k + 1 })));
+      if (i) { list.splice(i - 1, 1); DwgStore.set(this.keys.views, list); }
+      return;
+    }
+    const v = list[r.go];
+    this.space = (v.layout && this.dwg.layouts.find((l) => l.name === v.layout)) || this.dwg.model;
+    this.s = this.W / v.span;
+    this.tx = this.W / 2 - v.cx * this.s;
+    this.ty = this.H / 2 + v.cy * this.s;
+    this.draw();
+  }
+
+  async layoutUi() {
+    const r = await App.choose('Pafta', [{ text: 'Model', value: 'model' }, ...this.dwg.layouts.map((l, i) => ({ text: l.name, value: i + 1 }))]);
+    if (!r) return;
+    this.space = r === 'model' ? this.dwg.model : this.dwg.layouts[r - 1];
+    this.setModeButton('pan');
+    this.fit();
+    this.draw();
+  }
+
+  async layerUi() {
+    const list = el('div', { class: 'layers' });
+    const names = [...this.dwg.layers.keys()].sort((a, b) => a.localeCompare(b, 'tr'));
+    const boxes = names.map((n) => {
+      const L = this.dwg.layers.get(n);
+      const cb = el('input', { type: 'checkbox' });
+      cb.checked = L.on;
+      list.append(el('label', { class: 'layer' }, cb, el('span', { class: 'sw', style: 'background:' + L.color }), el('span', { text: n })));
+      return [L, cb];
+    });
+    const all = (v) => boxes.forEach(([, cb]) => { cb.checked = v; });
+    const body = el('div', {}, el('div', { class: 'row' },
+      el('button', { text: 'Tümü açık', onclick: () => all(true) }), el('button', { text: 'Tümü kapalı', onclick: () => all(false) })), list);
+    if ((await App.modal(body, [{ text: 'Vazgeç', value: null }, { text: 'Uygula', value: 'ok', primary: true }])) !== 'ok') return;
+    boxes.forEach(([L, cb]) => { L.on = cb.checked; });
+    this.draw();
+  }
+
+  /* ---------- karşılaştırma ---------- */
+
+  async compareUi() {
+    if (this.compare) { this.compare = null; this.draw(); return App.toast('Karşılaştırma kapatıldı'); }
+    const [f] = await App.pick('cmp', OPENABLE);
+    if (!f) return;
+    await App.busy(async () => {
+      this.compare = (await App.editors.dwg.parse(await App.load(f), f.name)).model;
+      this.space = this.dwg.model;
+      this.dark = true;
+      this.draw();
+    });
+    if (this.compare) App.toast('Sarı: aynı  •  Kırmızı: yalnız bu çizimde  •  Yeşil: yalnız yeni çizimde. Kapatmak için menüden tekrar seç.');
+  }
+
+  /* ---------- çizim ---------- */
 
   schedule() {
     if (this.raf) return;
@@ -545,94 +448,228 @@ class DwgViewer {
     return lum > 0.8 ? '#000000' : color;
   }
 
-  draw(ctx = this.canvas.getContext('2d'), W = this.W, H = this.H, dpr = this.dpr) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = this.dark ? '#1e2329' : '#ffffff';
-    ctx.fillRect(0, 0, W * dpr, H * dpr);
-    const s = this.s * dpr;
-    ctx.setTransform(s, 0, 0, -s, this.tx * dpr, this.ty * dpr);
-    ctx.lineWidth = dpr / s;
-    ctx.lineJoin = 'round';
-    for (const g of this.groups.values()) {
-      if (!this.layers.get(g.layer)?.on && this.layers.has(g.layer)) continue;
-      const col = this.ink(g.color);
-      if (g.hasSoft) { ctx.globalAlpha = 0.18; ctx.fillStyle = col; ctx.fill(g.soft, 'evenodd'); ctx.globalAlpha = 1; }
-      if (g.hasFill) { ctx.fillStyle = col; ctx.fill(g.fill, 'evenodd'); }
-      ctx.strokeStyle = col;
-      ctx.stroke(g.line);
+  /* Bir alanı m (dünya → ekran px) dönüşümüyle çizer. clip: ekran px dikdörtgeni. */
+  drawSpace(g, sp, m, dpr, W, H, opt = {}) {
+    const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+    const shown = (layer) => this.visible(layer) && !(opt.frozen && opt.frozen.has(layer));
+    g.setTransform(dpr * m[0], dpr * m[1], dpr * m[2], dpr * m[3], dpr * m[4], dpr * m[5]);
+    g.lineWidth = 1 / k;
+    g.lineJoin = 'round';
+    for (const gr of sp.groups.values()) {
+      if (!shown(gr.layer)) continue;
+      const col = opt.color || this.ink(gr.color);
+      if (gr.hasSoft) { g.globalAlpha = 0.18; g.fillStyle = col; g.fill(gr.soft, 'evenodd'); g.globalAlpha = 1; }
+      if (gr.hasFill) { g.fillStyle = col; g.fill(gr.fill, 'evenodd'); }
+      const dashed = gr.dash && gr.dash.reduce((a, b) => a + b, 0) * k > 6;
+      g.setLineDash(dashed ? gr.dash : []);
+      g.strokeStyle = col;
+      g.stroke(gr.line);
     }
+    g.setLineDash([]);
 
     // Yazılar ekran koordinatında (okunur boyutta olanlar)
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    for (const t of this.texts) {
-      if (this.layers.has(t.layer) && !this.layers.get(t.layer).on) continue;
-      const h = t.h * this.s;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    for (const t of sp.texts) {
+      if (!shown(t.layer)) continue;
+      const h = t.h * k;
       if (h < 3) continue;
-      const X = t.x * this.s + this.tx;
-      const Y = this.ty - t.y * this.s;
+      const [X, Y] = ap(m, t.x, t.y);
       const reach = h * 40;
       if (X < -reach || Y < -reach || X > W + reach || Y > H + reach) continue;
-      ctx.save();
-      ctx.translate(X, Y);
-      ctx.rotate(-t.rot);
-      ctx.scale(t.wf, 1);
-      ctx.fillStyle = this.ink(t.color);
-      ctx.font = `${h}px DejaVu, sans-serif`;
-      ctx.textAlign = t.ha;
+      const vx = m[0] * Math.cos(t.rot) + m[2] * Math.sin(t.rot);
+      const vy = m[1] * Math.cos(t.rot) + m[3] * Math.sin(t.rot);
+      g.save();
+      g.translate(X, Y);
+      g.rotate(Math.atan2(vy, vx));
+      g.scale(t.wf, 1);
+      g.fillStyle = opt.color || this.ink(t.color);
+      g.font = `${h}px DejaVu, sans-serif`;
+      g.textAlign = t.ha;
       const n = t.str.length;
       const lh = h * t.ls;
       let y0 = 0;
       if (t.va.startsWith('mtext-')) {
-        ctx.textBaseline = 'alphabetic';
+        g.textBaseline = 'alphabetic';
         const v = t.va.slice(6);
         y0 = v === 'top' ? h : v === 'middle' ? h / 2 - ((n - 1) * lh) / 2 : -(n - 1) * lh;
-      } else ctx.textBaseline = t.va;
-      t.str.forEach((line, i) => ctx.fillText(line, 0, y0 + i * lh));
-      ctx.restore();
-    }
-
-    if (this.measure && this.measure.length) {
-      ctx.strokeStyle = '#ffb300';
-      ctx.fillStyle = '#ffb300';
-      ctx.lineWidth = 2;
-      const scr = this.measure.map(([x, y]) => [x * this.s + this.tx, this.ty - y * this.s]);
-      ctx.beginPath();
-      scr.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.stroke();
-      for (const [x, y] of scr) { ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill(); }
+      } else g.textBaseline = t.va;
+      t.str.forEach((line, i) => g.fillText(line, 0, y0 + i * lh));
+      g.restore();
     }
   }
 
-  async layerUi() {
-    const list = el('div', { class: 'layers' });
-    const names = [...this.layers.keys()].sort((a, b) => a.localeCompare(b, 'tr'));
-    const boxes = names.map((n) => {
-      const L = this.layers.get(n);
-      const cb = el('input', { type: 'checkbox' });
-      cb.checked = L.on;
-      list.append(el('label', { class: 'layer' }, cb, el('span', { class: 'sw', style: 'background:' + L.color }), el('span', { text: n })));
-      return [L, cb];
-    });
-    const all = (v) => boxes.forEach(([, cb]) => { cb.checked = v; });
-    const body = el('div', {}, el('div', { class: 'row' },
-      el('button', { text: 'Tümü açık', onclick: () => all(true) }), el('button', { text: 'Tümü kapalı', onclick: () => all(false) })), list);
-    if ((await App.modal(body, [{ text: 'Vazgeç', value: null }, { text: 'Uygula', value: 'ok', primary: true }])) !== 'ok') return;
-    boxes.forEach(([L, cb]) => { L.on = cb.checked; });
-    this.draw();
+  draw(g = this.canvas.getContext('2d'), W = this.W, H = this.H, dpr = this.dpr) {
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = 'source-over';
+    g.fillStyle = this.dark ? '#1e2329' : '#ffffff';
+    g.fillRect(0, 0, W * dpr, H * dpr);
+    const m = [this.s, 0, 0, -this.s, this.tx, this.ty];
+
+    if (this.compare) {
+      g.globalCompositeOperation = 'lighter';
+      this.drawSpace(g, this.dwg.model, m, dpr, W, H, { color: '#ff2020' });
+      this.drawSpace(g, this.compare, m, dpr, W, H, { color: '#20ff20' });
+      g.globalCompositeOperation = 'source-over';
+    } else {
+      this.drawSpace(g, this.space, m, dpr, W, H);
+      for (const vp of this.space.viewports) {
+        g.save();
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        const [x0, y0] = ap(m, vp.cx - vp.w / 2, vp.cy + vp.h / 2);
+        const [x1, y1] = ap(m, vp.cx + vp.w / 2, vp.cy - vp.h / 2);
+        g.beginPath();
+        g.rect(x0 * dpr, y0 * dpr, (x1 - x0) * dpr, (y1 - y0) * dpr);
+        g.clip();
+        this.drawSpace(g, this.dwg.model, mul(m, vp.m), dpr, W, H, { frozen: vp.frozen });
+        g.restore();
+      }
+    }
+    this.drawOverlay(g, m, dpr);
   }
 
-  /* Ekrandaki görünümü yüksek çözünürlükte çizip tek sayfalık PDF yapar. */
-  async exportPdf() {
+  /* Notlar, ölçü noktaları, seçili nesne, arama işareti */
+  drawOverlay(g, m, dpr) {
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const S = (p) => ap(m, p[0], p[1]);
+    if (this.space === this.dwg.model) {
+      g.strokeStyle = MARK;
+      g.fillStyle = MARK;
+      g.lineWidth = 2;
+      for (const n of [...this.notes, ...(this.preview ? [this.preview] : [])]) {
+        if (n.kind === 'cloud') cloud(g, S(n.a), S(n.b));
+        else if (n.kind === 'arrow') arrow(g, S(n.a), S(n.b));
+        else if (n.kind === 'text') {
+          const h = Math.max(8, n.h * this.s);
+          g.font = `bold ${h}px DejaVu, sans-serif`;
+          g.textBaseline = 'middle';
+          g.fillText(n.str, ...S(n.a));
+        }
+      }
+    }
+    if (this.hl) {
+      g.strokeStyle = '#00e5ff';
+      g.lineWidth = 4;
+      g.beginPath();
+      for (let i = 0; i < this.hl.pts.length; i += 2) {
+        const [x, y] = ap(m, this.hl.pts[i], this.hl.pts[i + 1]);
+        if (i) g.lineTo(x, y); else g.moveTo(x, y);
+      }
+      g.stroke();
+    }
+    if (this.pts.length) {
+      g.strokeStyle = '#ffb300';
+      g.fillStyle = '#ffb30033';
+      g.lineWidth = 2;
+      const scr = this.pts.map(S);
+      g.beginPath();
+      scr.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+      if (this.mode === 'area' && this.closed) { g.closePath(); g.fill(); }
+      g.stroke();
+      g.fillStyle = '#ffb300';
+      for (const [x, y] of scr) { g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill(); }
+    }
+    if (this.flash) {
+      const [x, y] = S(this.flash);
+      g.strokeStyle = '#ffb300';
+      g.lineWidth = 3;
+      g.beginPath();
+      g.arc(x, y, 30, 0, 7);
+      g.stroke();
+    }
+  }
+
+  /* ---------- PDF ---------- */
+
+  /* Ekrandaki görünümü (notlarla birlikte) tek sayfalık PDF yapar. */
+  async exportView() {
     await App.busy(async () => {
       const k = Math.min(4, 2400 / Math.max(this.W, this.H));
-      const c = el('canvas');
-      c.width = Math.round(this.W * k);
-      c.height = Math.round(this.H * k);
-      const dark = this.dark;
-      this.dark = false;
-      this.draw(c.getContext('2d'), this.W, this.H, k);
-      this.dark = dark;
+      const c = this.renderTo(Math.round(this.W * k), Math.round(this.H * k), k);
       App.exportFile(baseName(App.info.name) + '_gorunum.pdf', MIME.pdf, await canvasesToPdf([c]));
     });
   }
+
+  /* Ekran ortasını merkez alıp verilen ölçekte, kâğıt boyutunda PDF üretir. */
+  async scaledPdfUi() {
+    const paper = el('select');
+    [['A4 yatay', '297x210'], ['A4 dikey', '210x297'], ['A3 yatay', '420x297'], ['A3 dikey', '297x420']].forEach(([t, v]) => paper.append(el('option', { value: v, text: t })));
+    const scale = el('select');
+    [20, 50, 100, 200, 500].forEach((v) => scale.append(el('option', { value: v, text: '1/' + v })));
+    scale.value = 50;
+    const unit = el('select');
+    [['mm', 1], ['cm', 10], ['m', 1000]].forEach(([t, v]) => unit.append(el('option', { value: v, text: 'Çizim birimi: ' + t })));
+    unit.value = this.dwg.unitMm;
+    const body = el('div', { class: 'choices' }, el('label', { text: 'Ekranın ortası kâğıdın ortasına gelir' }), paper, scale, unit);
+    if ((await App.modal(body, [{ text: 'Vazgeç', value: null }, { text: 'PDF yap', value: 'ok', primary: true }])) !== 'ok') return;
+    await App.busy(async () => {
+      const [pw, ph] = paper.value.split('x').map(Number);   // mm
+      const dpi = 200;
+      const W = Math.round((pw / 25.4) * dpi);
+      const H = Math.round((ph / 25.4) * dpi);
+      const [cx, cy] = this.toWorld(this.W / 2, this.H / 2);
+      const pxPerUnit = ((+unit.value / +scale.value) / 25.4) * dpi;   // 1 çizim birimi kaç piksel
+      const save = [this.s, this.tx, this.ty];
+      this.s = pxPerUnit;
+      this.tx = W / 2 - cx * this.s;
+      this.ty = H / 2 + cy * this.s;
+      const c = this.renderTo(W, H, 1, W, H);
+      [this.s, this.tx, this.ty] = save;
+      const g = c.getContext('2d');
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.fillStyle = '#000';
+      g.font = `${Math.round(dpi / 8)}px DejaVu, sans-serif`;
+      g.fillText(`${App.info.name}   Ölçek 1/${scale.value}`, dpi / 4, H - dpi / 6);
+      const out = await PDFLib.PDFDocument.create();
+      const img = await out.embedJpg(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9))).arrayBuffer());
+      const pt = (mm) => (mm / 25.4) * 72;
+      out.addPage([pt(pw), pt(ph)]).drawImage(img, { x: 0, y: 0, width: pt(pw), height: pt(ph) });
+      App.exportFile(`${baseName(App.info.name)}_1-${scale.value}.pdf`, MIME.pdf, await out.save());
+    });
+  }
+
+  /* Açık zeminde kanvasa çizer (PDF için). */
+  renderTo(cw, ch, k, W = this.W, H = this.H) {
+    const c = el('canvas');
+    c.width = cw;
+    c.height = ch;
+    const dark = this.dark;
+    this.dark = false;
+    this.draw(c.getContext('2d'), W, H, k);
+    this.dark = dark;
+    return c;
+  }
+}
+
+/* Revizyon bulutu: dikdörtgen kenarları boyunca dışa doğru yaylar */
+function cloud(g, a, b) {
+  const [x0, x1] = [Math.min(a[0], b[0]), Math.max(a[0], b[0])];
+  const [y0, y1] = [Math.min(a[1], b[1]), Math.max(a[1], b[1])];
+  const corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  g.beginPath();
+  for (let i = 0; i < 4; i++) {
+    const [ax, ay] = corners[i];
+    const [bx, by] = corners[(i + 1) % 4];
+    const len = Math.hypot(bx - ax, by - ay);
+    const n = Math.max(1, Math.round(len / 18));
+    const r = len / n / 2;
+    const base = Math.atan2(by - ay, bx - ax);   // köşeler saat yönünde: yay dışa doğru bombelenir
+    for (let j = 0; j < n; j++) {
+      const mx = ax + ((bx - ax) * (j + 0.5)) / n;
+      const my = ay + ((by - ay) * (j + 0.5)) / n;
+      g.moveTo(mx - Math.cos(base) * r, my - Math.sin(base) * r);
+      g.arc(mx, my, r, base + Math.PI, base + Math.PI * 2);
+    }
+  }
+  g.stroke();
+}
+
+function arrow(g, a, b) {
+  const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  g.beginPath();
+  g.moveTo(...a);
+  g.lineTo(...b);
+  g.moveTo(b[0] - 16 * Math.cos(ang - 0.4), b[1] - 16 * Math.sin(ang - 0.4));
+  g.lineTo(...b);
+  g.lineTo(b[0] - 16 * Math.cos(ang + 0.4), b[1] - 16 * Math.sin(ang + 0.4));
+  g.stroke();
 }

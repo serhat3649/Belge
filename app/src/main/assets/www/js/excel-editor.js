@@ -1,5 +1,5 @@
-/* Excel (.xlsx): hücre değeri/formül düzeltme. Değişiklikler doğrudan sayfa XML'ine
-   yazılır; biçim, renk, kenarlık, grafik ve diğer her şey olduğu gibi kalır. */
+/* Excel (.xlsx): hücre değeri/formül düzeltme, kalın/dolgu, satır-sütun ekleme/silme, sıralama, PDF.
+   Değişiklikler doğrudan sayfa XML'ine yazılır; biçim, kenarlık, grafik ve diğer her şey korunur. */
 'use strict';
 
 const S = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -8,6 +8,7 @@ const PKG = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
 const ROWS_STEP = 500;
 const MAX_COLS = 100;
+const FILLS = [['Yok', null], ['Sarı', 'FFFFFF00'], ['Yeşil', 'FFC6EFCE'], ['Mavi', 'FFDDEBF7'], ['Turuncu', 'FFFCE4D6'], ['Kırmızı', 'FFFFC7CE'], ['Gri', 'FFD9D9D9']];
 
 App.editors.xlsx = {
   async open(bytes, info) {
@@ -21,19 +22,30 @@ class ExcelEditor {
   constructor(info) {
     this.mime = /\.xlsm$/i.test(info.name) ? MIME.xlsm : MIME.xlsx;
     this.dirty = false;
-    this.edits = {};    // sayfa yolu → {adres: {val, old}} (henüz XML'e yazılmamış)
-    this.xmlCache = {};
-    this.changed = false;
+    this.edits = {};       // sayfa yolu → {adres: {val, old}} (henüz XML'e yazılmamış)
+    this.xmlCache = {};    // sayfa yolu → XML belgesi
+    this.changed = false;  // dosya içeriği değişti mi (kaydederken yeniden paketlenir)
+    this.styleCache = {};  // "s|değişiklik" → yeni stil indeksi
   }
 
   async load(bytes) {
     this.bytes = bytes;
     this.zip = await JSZip.loadAsync(bytes);
-    this.wb = XLSX.read(bytes, { type: 'array', cellFormula: true, cellNF: true });
+    this.wb = XLSX.read(bytes, { type: 'array', cellFormula: true, cellNF: true, sheetStubs: true });
     this.paths = await this.sheetPaths();
+    await this.loadStyles();
+    recalc(this.wb);
 
-    App.tool('➕ Satır ekle', () => this.rowOp(1));
-    App.tool('➖ Satır sil', () => this.rowOp(-1));
+    App.tool('𝐁', () => this.restyle({ bold: !this.isBold(this.selAddr()) }));
+    App.tool('🎨', () => this.fillUi());
+    App.sep();
+    App.tool('＋Satır', () => this.shiftOp('r', 1));
+    App.tool('－Satır', () => this.shiftOp('r', -1));
+    App.tool('＋Sütun', () => this.shiftOp('c', 1));
+    App.tool('－Sütun', () => this.shiftOp('c', -1));
+    App.sep();
+    App.tool('⇅ Sırala', () => this.sortUi());
+    App.menuItem('PDF olarak kaydet', () => this.print());
 
     const v = $('#view');
     this.refEl = el('div', { class: 'ref' });
@@ -53,7 +65,7 @@ class ExcelEditor {
     this.wb.SheetNames.forEach((name, i) => {
       this.tabs.append(el('button', { text: name, onclick: () => this.showSheet(i) }));
     });
-    this.showSheet(0);
+    await this.showSheet(0);
   }
 
   /* workbook.xml + ilişkilerden sayfa adı → XML dosya yolu */
@@ -68,7 +80,15 @@ class ExcelEditor {
     return [...wbXml.getElementsByTagNameNS(S, 'sheet')].map((s) => target[s.getAttributeNS(REL, 'id')]);
   }
 
-  showSheet(i) {
+  get path() { return this.paths[this.si]; }
+
+  async sheetDoc(path) {
+    return (this.xmlCache[path] ||= xmlDoc(await this.zip.file(path).async('string')));
+  }
+
+  /* ---------- görünüm ---------- */
+
+  async showSheet(i) {
     this.commit(0);
     this.si = i;
     this.ws = this.wb.Sheets[this.wb.SheetNames[i]];
@@ -76,6 +96,13 @@ class ExcelEditor {
     this.sel = null;
     this.refEl.textContent = '';
     this.input.value = '';
+
+    // Hücre stil indeksleri (s) sayfa XML'inden okunur.
+    this.sMap = new Map();
+    for (const c of (await this.sheetDoc(this.path)).getElementsByTagNameNS(S, 'c')) {
+      if (c.getAttribute('s')) this.sMap.set(c.getAttribute('r'), +c.getAttribute('s'));
+    }
+
     const ref = this.ws['!ref'];
     this.range = ref ? XLSX.utils.decode_range(ref) : { s: { r: 0, c: 0 }, e: { r: 20, c: 8 } };
     // Boş sayfada da yazabilmek için biraz boş alan bırak.
@@ -97,14 +124,14 @@ class ExcelEditor {
 
   moreRows() {
     const end = Math.min(this.range.e.r, this.shown + ROWS_STEP - 1);
-    const edits = this.edits[this.paths[this.si]] || {};
+    const edits = this.edits[this.path] || {};
     for (let r = this.shown; r <= end; r++) {
       const tr = el('tr', {}, el('th', { class: 'rh', text: String(r + 1) }));
       for (let c = this.range.s.c; c <= this.range.e.c; c++) {
         const addr = XLSX.utils.encode_cell({ r, c });
         const td = el('td');
         td.dataset.a = addr;
-        this.paint(td, this.ws[addr]);
+        this.paint(td);
         if (addr in edits) td.classList.add('edited');
         tr.append(td);
       }
@@ -117,15 +144,11 @@ class ExcelEditor {
     }
   }
 
-  paint(td, cell) {
-    let s = '';
-    if (cell) {
-      s = cell.w ?? (cell.v !== undefined ? String(cell.v) : cell.f ? '=' + cell.f : '');
-      // Sayılarda Türkçe ayraç: ondalık virgül, binlik nokta.
-      if (cell.t === 'n' && !isDate(cell)) s = s.replace(/[.,]/g, (ch) => (ch === '.' ? ',' : '.'));
-    }
-    td.textContent = s;
+  paint(td) {
+    const cell = this.ws[td.dataset.a];
+    td.textContent = cellText(cell);
     td.classList.toggle('num', !!cell && cell.t === 'n');
+    td.style.cssText = this.css[this.sMap.get(td.dataset.a)] || '';
   }
 
   select(td) {
@@ -135,17 +158,12 @@ class ExcelEditor {
     td.classList.add('sel');
     const cell = this.ws[td.dataset.a];
     this.refEl.textContent = td.dataset.a;
-    this.input.value = this.shownValue(cell);
+    this.input.value = editText(cell);
     this.orig = this.input.value;
     this.input.focus();
   }
 
-  shownValue(cell) {
-    if (!cell) return '';
-    if (cell.f) return '=' + cell.f;
-    if (cell.t === 'n' && !isDate(cell)) return String(cell.v).replace('.', ',');
-    return cell.w ?? String(cell.v ?? '');
-  }
+  selAddr() { return this.sel ? this.sel.dataset.a : null; }
 
   /* Girilen değeri uygula. move: 1 = alttaki hücreye geç. */
   commit(move) {
@@ -156,14 +174,13 @@ class ExcelEditor {
       const addr = td.dataset.a;
       const old = this.ws[addr];
       const val = parseInput(text, old);
-      const path = this.paths[this.si];
-      (this.edits[path] ||= {})[addr] = { val, old };
+      (this.edits[this.path] ||= {})[addr] = { val, old };
       this.ws[addr] = val.kind === 'empty' ? undefined
         : val.kind === 'formula' ? { t: 'n', f: val.f, z: old?.z }
         : val.kind === 'num' ? { t: 'n', v: val.n, z: old?.z, w: old?.z ? XLSX.SSF.format(old.z, val.n) : String(val.n) }
         : { t: 's', v: val.s, w: val.s };
       recalc(this.wb);
-      this.table.querySelectorAll('td').forEach((x) => this.paint(x, this.ws[x.dataset.a]));
+      this.table.querySelectorAll('td').forEach((x) => this.paint(x));
       td.classList.add('edited');
       this.orig = text;
       this.dirty = true;
@@ -174,17 +191,114 @@ class ExcelEditor {
     }
   }
 
-  async sheetDoc(path) {
-    return (this.xmlCache[path] ||= xmlDoc(await this.zip.file(path).async('string')));
+  /* ---------- biçim (kalın, dolgu) ---------- */
+
+  async loadStyles() {
+    const f = this.zip.file('xl/styles.xml');
+    this.stDoc = f ? xmlDoc(await f.async('string')) : null;
+    this.readStyles();
   }
+
+  section(name) { return this.stDoc && this.stDoc.getElementsByTagNameNS(S, name)[0]; }
+
+  readStyles() {
+    const list = (sec, item) => (this.section(sec) ? kids(this.section(sec), item) : []);
+    this.fonts = list('fonts', 'font');
+    this.fills = list('fills', 'fill');
+    this.xfs = list('cellXfs', 'xf');
+    this.css = this.xfs.map((xf) => {
+      const out = [];
+      const font = this.fonts[+xf.getAttribute('fontId') || 0];
+      if (font) {
+        if (flagOn(font, 'b')) out.push('font-weight:700');
+        if (flagOn(font, 'i')) out.push('font-style:italic');
+        const col = argb(kids(font, 'color')[0]);
+        if (col) out.push('color:' + col);
+      }
+      const pf = this.fills[+xf.getAttribute('fillId') || 0] && kids(this.fills[+xf.getAttribute('fillId') || 0], 'patternFill')[0];
+      if (pf && pf.getAttribute('patternType') === 'solid') {
+        const bg = argb(kids(pf, 'fgColor')[0]);
+        if (bg) out.push('background:' + bg);
+      }
+      const al = kids(xf, 'alignment')[0];
+      if (al && al.getAttribute('horizontal')) out.push('text-align:' + ({ centerContinuous: 'center', fill: 'left', justify: 'left', distributed: 'center' }[al.getAttribute('horizontal')] || al.getAttribute('horizontal')));
+      return out.join(';');
+    });
+  }
+
+  isBold(addr) {
+    const xf = this.xfs[this.sMap.get(addr) || 0];
+    return !!xf && !!this.fonts[+xf.getAttribute('fontId') || 0] && flagOn(this.fonts[+xf.getAttribute('fontId') || 0], 'b');
+  }
+
+  async fillUi() {
+    if (!this.sel) return App.toast('Önce bir hücre seç');
+    const row = el('div', { class: 'row' });
+    FILLS.forEach(([name, rgb]) => row.append(el('button', {
+      class: 'swatch', title: name, style: 'background:' + (rgb ? '#' + rgb.slice(2) : '#fff'), onclick: () => App.modalDone({ rgb }),
+    })));
+    const r = await App.modal(el('div', {}, el('label', { text: 'Hücre dolgu rengi' }), row), [{ text: 'Kapat', value: null }]);
+    if (r) this.restyle({ fill: r.rgb });
+  }
+
+  /* Seçili hücrenin stilini kopyalayıp değiştirir (kalın aç/kapa ya da dolgu). */
+  async restyle(change) {
+    const addr = this.selAddr();
+    if (!addr) return App.toast('Önce bir hücre seç');
+    if (!this.section('cellXfs')) return App.toast('Bu dosyada biçim bilgisi yok');
+    const doc = await this.sheetDoc(this.path);
+    const cell = ensureCell(doc, addr);
+    const s = +(cell.getAttribute('s') || 0);
+    const key = s + '|' + JSON.stringify(change);
+    if (this.styleCache[key] === undefined) {
+      const xf = (this.xfs[s] || this.xfs[0]).cloneNode(true);
+      const mk = (parent, name) => this.stDoc.createElementNS(S, qname(parent, name));
+      if ('bold' in change) {
+        const font = this.fonts[+xf.getAttribute('fontId') || 0].cloneNode(true);
+        kids(font, 'b').forEach((b) => b.remove());
+        if (change.bold) font.insertBefore(mk(font, 'b'), font.firstChild);
+        xf.setAttribute('fontId', appendCounted(this.section('fonts'), font));
+        xf.setAttribute('applyFont', '1');
+      }
+      if ('fill' in change) {
+        let id = 0;
+        if (change.fill) {
+          const fs = this.section('fills');
+          const fill = mk(fs, 'fill');
+          const pf = mk(fs, 'patternFill');
+          pf.setAttribute('patternType', 'solid');
+          const fg = mk(fs, 'fgColor');
+          fg.setAttribute('rgb', change.fill);
+          const bg = mk(fs, 'bgColor');
+          bg.setAttribute('indexed', '64');
+          pf.append(fg, bg);
+          fill.append(pf);
+          id = appendCounted(fs, fill);
+        }
+        xf.setAttribute('fillId', id);
+        xf.setAttribute('applyFill', '1');
+      }
+      this.styleCache[key] = appendCounted(this.section('cellXfs'), xf);
+      this.zip.file('xl/styles.xml', serialize(this.stDoc));
+      this.readStyles();
+    }
+    cell.setAttribute('s', this.styleCache[key]);
+    this.sMap.set(addr, this.styleCache[key]);
+    this.zip.file(this.path, serialize(doc));
+    this.changed = true;
+    this.dirty = true;
+    this.paint(this.sel);
+  }
+
+  /* ---------- kaydetme ---------- */
 
   /* Bekleyen hücre değişikliklerini sayfa XML'lerine yaz. */
   async flush() {
     this.commit(0);
     for (const [path, cells] of Object.entries(this.edits)) {
       const doc = await this.sheetDoc(path);
-      const wsName = this.wb.SheetNames[this.paths.indexOf(path)];
-      for (const [addr, { val }] of Object.entries(cells)) setCell(doc, addr, val, this.wb.Sheets[wsName]);
+      const ws = this.wb.Sheets[this.wb.SheetNames[this.paths.indexOf(path)]];
+      for (const [addr, { val }] of Object.entries(cells)) setCell(doc, addr, val, ws);
       this.zip.file(path, serialize(doc));
       this.changed = true;
     }
@@ -198,20 +312,37 @@ class ExcelEditor {
     return this.zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: this.mime });
   }
 
-  /* Seçili hücrenin satırına yeni satır ekler (dir=1) ya da o satırı siler (dir=-1).
-     Formüller, birleştirilmiş hücreler, grafik aralıkları ve adlar da kaydırılır. */
-  async rowOp(dir) {
-    if (!this.sel) return App.toast('Önce bir hücre seç');
-    const row = XLSX.utils.decode_cell(this.sel.dataset.a).r + 1;
-    if (dir < 0 && !(await App.confirm(`${row}. satır silinsin mi?`))) return;
+  /* Yapısal değişiklikten sonra çalışma kitabını yeniden okuyup ekranı tazeler. */
+  async reload() {
+    this.changed = true;
+    this.dirty = true;
     const top = this.wrap.scrollTop;
+    const left = this.wrap.scrollLeft;
+    this.wb = XLSX.read(await this.zip.generateAsync({ type: 'uint8array' }), { type: 'array', cellFormula: true, cellNF: true, sheetStubs: true });
+    recalc(this.wb);
+    await this.showSheet(this.si);
+    this.wrap.scrollTop = top;
+    this.wrap.scrollLeft = left;
+  }
+
+  /* ---------- satır / sütun ---------- */
+
+  /* Seçili hücrenin satırına/sütununa boş satır/sütun ekler (dir=1) ya da onu siler (dir=-1).
+     Formüller, birleştirmeler, sütun genişlikleri, grafik aralıkları ve adlar da kaydırılır. */
+  async shiftOp(axis, dir) {
+    const addr = this.selAddr();
+    if (!addr) return App.toast('Önce bir hücre seç');
+    const { r, c } = XLSX.utils.decode_cell(addr);
+    const at = axis === 'r' ? r + 1 : c + 1;
+    const label = axis === 'r' ? `${at}. satır` : `${XLSX.utils.encode_col(c)} sütunu`;
+    if (dir < 0 && !(await App.confirm(`${label} silinsin mi?`))) return;
     await App.busy(async () => {
       await this.flush();
       const name = this.wb.SheetNames[this.si];
-      const sh = (f, own) => shiftFormula(f, name, own, row, dir);
+      const sh = (f, own) => shiftFormula(f, name, own, axis, at, dir);
       for (const [k, path] of this.paths.entries()) {
         const doc = await this.sheetDoc(path);
-        if (k === this.si) shiftSheet(doc, row, dir);
+        if (k === this.si) shiftSheet(doc, axis, at, dir);
         for (const f of doc.getElementsByTagNameNS(S, 'f')) f.textContent = sh(f.textContent, k === this.si);
         if (k === this.si) for (const tag of ['formula', 'formula1', 'formula2']) {
           for (const f of doc.getElementsByTagNameNS(S, tag)) f.textContent = sh(f.textContent, true);
@@ -225,13 +356,60 @@ class ExcelEditor {
         const xml = await this.zip.file(path).async('string');
         this.zip.file(path, xml.replace(/<c:f>([^<]*)<\/c:f>/g, (m, f) => '<c:f>' + xmlEsc(sh(xmlUnesc(f), false)) + '</c:f>'));
       }
-      this.changed = true;
-      this.dirty = true;
-      this.wb = XLSX.read(await this.zip.generateAsync({ type: 'uint8array' }), { type: 'array', cellFormula: true, cellNF: true });
-      this.showSheet(this.si);
-      this.wrap.scrollTop = top;
+      await this.reload();
     });
-    App.toast(dir > 0 ? `${row}. satıra boş satır eklendi` : `${row}. satır silindi`);
+    App.toast(dir > 0 ? `${label} önüne boş ${axis === 'r' ? 'satır' : 'sütun'} eklendi` : `${label} silindi`);
+  }
+
+  /* ---------- sıralama ---------- */
+
+  async sortUi() {
+    const addr = this.selAddr();
+    if (!addr) return App.toast('Önce sıralanacak sütundan bir hücre seç');
+    const { c } = XLSX.utils.decode_cell(addr);
+    const used = XLSX.utils.decode_range(this.ws['!ref'] || 'A1');
+    const first = this.ws[XLSX.utils.encode_cell({ r: used.s.r, c })];
+    const head = el('input', { type: 'checkbox' });
+    head.checked = !!first && first.t === 's';
+    const body = el('div', {}, el('label', { text: `${XLSX.utils.encode_col(c)} sütununa göre satırları sırala` }),
+      el('label', { class: 'row', style: 'margin-top:10px' }, head, el('span', { text: 'İlk satır başlık (sıralamaya katılmasın)' })));
+    const dir = await App.modal(body, [{ text: 'Vazgeç', value: null }, { text: 'Z → A', value: -1 }, { text: 'A → Z', value: 1, primary: true }]);
+    if (!dir) return;
+    // Excel'deki gibi: başlangıçtan ilk tamamen boş satıra kadar olan blok sıralanır.
+    const r0 = used.s.r + 1 + (head.checked ? 1 : 0);
+    let r1 = r0;
+    const filled = (r) => { for (let x = used.s.c; x <= used.e.c; x++) { const v = this.ws[XLSX.utils.encode_cell({ r: r - 1, c: x })]; if (v && v.v !== undefined && v.v !== '') return true; } return false; };
+    while (r1 <= used.e.r && filled(r1 + 1)) r1++;
+    const merges = (this.ws['!merges'] || []).some((m) => m.e.r + 1 >= r0 && m.s.r + 1 <= r1);
+    if (merges) return App.toast('Sıralanacak bölümde birleştirilmiş hücre var; önce birleştirmeyi kaldır');
+    await App.busy(async () => {
+      await this.flush();
+      const doc = await this.sheetDoc(this.path);
+      sortRows(doc, this.ws, c, r0, r1, dir);
+      this.zip.file(this.path, serialize(doc));
+      await this.reload();
+    });
+    App.toast(`${r0}–${r1}. satırlar sıralandı`);
+  }
+
+  /* ---------- PDF ---------- */
+
+  print() {
+    this.commit(0);
+    const used = XLSX.utils.decode_range(this.ws['!ref'] || 'A1');
+    const t = el('table', { class: 'xl-print' });
+    for (let r = used.s.r; r <= used.e.r; r++) {
+      const tr = el('tr');
+      for (let c = used.s.c; c <= used.e.c; c++) {
+        const addr = XLSX.utils.encode_cell({ r, c });
+        const cell = this.ws[addr];
+        const td = el('td', { text: cellText(cell), class: cell && cell.t === 'n' ? 'num' : '' });
+        td.style.cssText = this.css[this.sMap.get(addr)] || '';
+        tr.append(td);
+      }
+      t.append(tr);
+    }
+    App.printHtml(t, used.e.c - used.s.c > 6);
   }
 
   /* Formüller Excel'de açılınca yeniden hesaplansın; eski hesap zinciri silinsin. */
@@ -260,6 +438,40 @@ class ExcelEditor {
       this.zip.file(relPath, serialize(rels));
     }
   }
+}
+
+/* Ekranda gösterilecek metin (sayılarda Türkçe ayraç: ondalık virgül, binlik nokta). */
+function cellText(cell) {
+  if (!cell) return '';
+  const s = cell.w ?? (cell.v !== undefined ? String(cell.v) : cell.f ? '=' + cell.f : '');
+  return cell.t === 'n' && !isDate(cell) ? s.replace(/[.,]/g, (ch) => (ch === '.' ? ',' : '.')) : s;
+}
+
+/* Düzenleme çubuğunda gösterilecek değer. */
+function editText(cell) {
+  if (!cell) return '';
+  if (cell.f) return '=' + cell.f;
+  if (cell.t === 'n' && !isDate(cell)) return String(cell.v).replace('.', ',');
+  return cell.w ?? String(cell.v ?? '');
+}
+
+/* <color rgb="FFRRGGBB"/> → #rrggbb (tema renkleri yok sayılır) */
+function argb(c) {
+  const v = c && c.getAttribute('rgb');
+  return v && v.length === 8 ? '#' + v.slice(2) : null;
+}
+
+function flagOn(n, name) {
+  const c = kids(n, name)[0];
+  return !!c && !['0', 'false'].includes(c.getAttribute('val'));
+}
+
+/* Öğeyi listeye ekler, count özniteliğini günceller, yeni indeksi döndürür. */
+function appendCounted(parent, node) {
+  parent.append(node);
+  const n = kids(parent, node.localName).length;
+  parent.setAttribute('count', n);
+  return n - 1;
 }
 
 /* ---------- formül hesabı (ekranda güncel sonuç için) ----------
@@ -355,69 +567,137 @@ function recalc(wb) {
   }
 }
 
-/* ---------- satır kaydırma ---------- */
+/* ---------- satır/sütun kaydırma ve sıralama ---------- */
 
-/* Satır numarası n, row satırına ekleme/silme sonrası ne olur? null = silindi. */
-function shiftRow(n, row, dir) {
-  if (dir > 0) return n >= row ? n + 1 : n;
-  if (n === row) return null;
-  return n > row ? n - 1 : n;
+const colNum = (L) => XLSX.utils.decode_col(L) + 1;
+const colStr = (n) => XLSX.utils.encode_col(n - 1);
+
+/* 1 tabanlı indeks n, "at" konumuna ekleme/silme sonrası ne olur? null = silindi. */
+function shiftIdx(n, at, dir) {
+  if (dir > 0) return n >= at ? n + 1 : n;
+  if (n === at) return null;
+  return n > at ? n - 1 : n;
 }
 
-/* "A1" / "A1:C5" / "3:5" / "A:C" alanını kaydırır; tamamen silindiyse null. */
-function shiftArea(a, row, dir) {
-  const m = a.match(/^(\$?[A-Z]{0,3})(\$?)(\d*)(?::(\$?[A-Z]{0,3})(\$?)(\d*))?$/);
-  if (!m || (!m[3] && !m[6])) return a;
-  const one = (r) => shiftRow(+r, row, dir);
-  if (m[4] === undefined) {
-    const r = one(m[3]);
-    return r === null ? null : m[1] + m[2] + r;
-  }
-  let s = +m[3];
-  let e = +m[6];
-  if (dir < 0 && s === row && e === row) return null;
-  s = dir > 0 ? (s >= row ? s + 1 : s) : (s > row ? s - 1 : s);
-  e = dir > 0 ? (e >= row ? e + 1 : e) : (e >= row ? e - 1 : e);
-  return `${m[1]}${m[2]}${s}:${m[4]}${m[5]}${e}`;
+/* [s, e] aralığını kaydırır; tamamen silindiyse null. */
+function shiftSpan(s, e, at, dir) {
+  if (dir < 0 && s === at && e === at) return null;
+  return [dir > 0 ? (s >= at ? s + 1 : s) : (s > at ? s - 1 : s), dir > 0 ? (e >= at ? e + 1 : e) : (e >= at ? e - 1 : e)];
 }
 
-const REF_RE = /(?<![A-Za-z0-9_.$!])((?:'(?:[^']|'')+'|[A-Za-z0-9_.\u00C0-\u024F]+)!)?(\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)(?![A-Za-z0-9_(!])/g;
+/* "A1", "A1:C5", "A:C", "3:5" alanını eksen boyunca kaydırır; silindiyse null. */
+function shiftArea(a, axis, at, dir) {
+  const m = a.match(/^(\$?)([A-Z]{0,3})(\$?)(\d*)(?::(\$?)([A-Z]{0,3})(\$?)(\d*))?$/);
+  if (!m) return a;
+  const get = (L, D) => (axis === 'r' ? (D ? +D : null) : (L ? colNum(L) : null));
+  const s = get(m[2], m[4]);
+  if (s === null) return a;
+  const single = m[5] === undefined;
+  const span = single ? (shiftIdx(s, at, dir) === null ? null : [shiftIdx(s, at, dir)]) : shiftSpan(s, get(m[6], m[8]), at, dir);
+  if (!span) return null;
+  const part = (D1, L, D2, N, v) => (axis === 'r' ? D1 + L + D2 + v : D1 + colStr(v) + D2 + N);
+  return part(m[1], m[2], m[3], m[4], span[0]) + (single ? '' : ':' + part(m[5], m[6], m[7], m[8], span[1]));
+}
 
-/* Formüldeki, değişen sayfaya ait başvuruları kaydırır (tırnak içi metinlere dokunmaz). */
-function shiftFormula(f, sheetName, own, row, dir) {
-  return f.split(/("(?:[^"]|"")*")/).map((part, i) => (i % 2 ? part : part.replace(REF_RE, (m, pre, ref) => {
-    const target = pre ? pre.slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'") : null;
-    if (target ? target !== sheetName : !own) return m;
-    const out = shiftArea(ref, row, dir);
+const SHEET_PRE = "((?:'(?:[^']|'')+'|[A-Za-z0-9_.\\u00C0-\\u024F]+)!)?";
+const REF_RE = new RegExp(`(?<![A-Za-z0-9_.$!])${SHEET_PRE}(\\$?[A-Z]{1,3}\\$?\\d+(?::\\$?[A-Z]{1,3}\\$?\\d+)?|\\$?[A-Z]{1,3}:\\$?[A-Z]{1,3})(?![A-Za-z0-9_(!])`, 'g');
+const unquote = (pre) => pre.slice(0, -1).replace(/^'|'$/g, '').replace(/''/g, "'");
+
+/* Formüldeki başvurulara fn uygular (tırnak içi metinlere dokunmaz). */
+function mapRefs(f, fn) {
+  return f.split(/("(?:[^"]|"")*")/).map((part, i) => (i % 2 ? part : part.replace(REF_RE, (m, pre, ref) => fn(m, pre, ref)))).join('');
+}
+
+/* Değişen sayfaya ait başvuruları kaydırır. */
+function shiftFormula(f, sheetName, own, axis, at, dir) {
+  return mapRefs(f, (m, pre, ref) => {
+    if (pre ? unquote(pre) !== sheetName : !own) return m;
+    const out = shiftArea(ref, axis, at, dir);
     return out === null ? '#REF!' : (pre || '') + out;
-  }))).join('');
+  });
 }
 
-/* Sayfa XML'inde satırları ve alan öznitelikli öğeleri (birleştirme, bağlantı, koşullu biçim…) kaydırır. */
-function shiftSheet(doc, row, dir) {
+/* Sayfa XML'inde satır/hücre adreslerini, sütun genişliklerini ve alan öznitelikli öğeleri kaydırır. */
+function shiftSheet(doc, axis, at, dir) {
   const sheetData = doc.getElementsByTagNameNS(S, 'sheetData')[0];
-  for (const r of kids(sheetData, 'row')) {
-    const n = shiftRow(+r.getAttribute('r'), row, dir);
-    if (n === null) { r.remove(); continue; }
-    r.setAttribute('r', n);
-    for (const c of kids(r, 'c')) {
-      const a = c.getAttribute('r');
-      if (a) c.setAttribute('r', a.replace(/\d+$/, n));
+  for (const row of kids(sheetData, 'row')) {
+    const rn = +row.getAttribute('r');
+    if (axis === 'r') {
+      const n = shiftIdx(rn, at, dir);
+      if (n === null) { row.remove(); continue; }
+      row.setAttribute('r', n);
+      for (const c of kids(row, 'c')) c.setAttribute('r', c.getAttribute('r').replace(/\d+$/, n));
+    } else {
+      for (const c of kids(row, 'c')) {
+        const n = shiftIdx(colNum(c.getAttribute('r').replace(/\d+$/, '')), at, dir);
+        if (n === null) c.remove(); else c.setAttribute('r', colStr(n) + rn);
+      }
+      row.removeAttribute('spans');
+    }
+  }
+  if (axis === 'c') {
+    for (const col of doc.getElementsByTagNameNS(S, 'col')) {
+      const span = shiftSpan(+col.getAttribute('min'), +col.getAttribute('max'), at, dir);
+      if (!span) { col.remove(); continue; }
+      col.setAttribute('min', span[0]);
+      col.setAttribute('max', span[1]);
     }
   }
   const removable = ['mergeCell', 'hyperlink', 'conditionalFormatting', 'dataValidation', 'autoFilter', 'protectedRange'];
   for (const e of [...doc.getElementsByTagNameNS(S, '*')]) {
-    for (const at of ['ref', 'sqref']) {
-      const v = e.getAttribute(at);
+    for (const at2 of ['ref', 'sqref']) {
+      const v = e.getAttribute(at2);
       if (!v) continue;
-      const parts = v.split(' ').map((x) => shiftArea(x, row, dir)).filter(Boolean);
-      if (parts.length) e.setAttribute(at, parts.join(' '));
+      const parts = v.split(' ').map((x) => shiftArea(x, axis, at, dir)).filter(Boolean);
+      if (parts.length) e.setAttribute(at2, parts.join(' '));
       else if (removable.includes(e.localName)) e.remove();
-      else e.setAttribute(at, 'A1');
+      else e.setAttribute(at2, 'A1');
     }
     if (e.localName === 'selection' && e.getAttribute('activeCell')) e.setAttribute('activeCell', 'A1');
   }
   for (const mc of doc.getElementsByTagNameNS(S, 'mergeCells')) mc.setAttribute('count', kids(mc, 'mergeCell').length);
+}
+
+/* r0..r1 (1 tabanlı) satırlarını c sütunundaki değere göre sıralar. Taşınan satırlardaki göreli
+   satır başvuruları Excel'deki gibi satırla birlikte kayar; boş değerler sona gider. */
+function sortRows(doc, ws, c, r0, r1, dir) {
+  const sheetData = doc.getElementsByTagNameNS(S, 'sheetData')[0];
+  expandShared(sheetData, ws);
+  const rows = kids(sheetData, 'row').filter((x) => +x.getAttribute('r') >= r0 && +x.getAttribute('r') <= r1);
+  const key = (row) => { const cell = ws[XLSX.utils.encode_cell({ r: +row.getAttribute('r') - 1, c })]; return cell ? cell.v : undefined; };
+  const items = rows.map((row) => ({ row, k: key(row) }));
+  items.sort((a, b) => {
+    const ea = a.k === undefined || a.k === '';
+    const eb = b.k === undefined || b.k === '';
+    if (ea || eb) return ea - eb;
+    if (typeof a.k === 'number' && typeof b.k === 'number') return (a.k - b.k) * dir;
+    return String(a.k).localeCompare(String(b.k), 'tr', { numeric: true }) * dir;
+  });
+  items.forEach(({ row }, i) => {
+    const n = r0 + i;
+    const delta = n - +row.getAttribute('r');
+    row.setAttribute('r', n);
+    for (const cell of kids(row, 'c')) {
+      cell.setAttribute('r', cell.getAttribute('r').replace(/\d+$/, n));
+      for (const f of kids(cell, 'f')) if (delta) f.textContent = moveRelRows(f.textContent, delta);
+    }
+  });
+  kids(sheetData, 'row').sort((a, b) => a.getAttribute('r') - b.getAttribute('r')).forEach((row) => sheetData.append(row));
+}
+
+/* Göreli ($'sız) satır numaralarını delta kadar kaydırır. */
+function moveRelRows(f, delta) {
+  return mapRefs(f, (m, pre, ref) => (pre || '') + ref.replace(/(\$?[A-Z]{1,3})(\$?)(\d+)/g, (x, L, D, N) => L + D + (D ? N : +N + delta)));
+}
+
+/* Paylaşılan formülleri hücre başına açık formüle çevirir (SheetJS'in açtığı hâlleriyle). */
+function expandShared(sheetData, ws) {
+  for (const f of [...sheetData.getElementsByTagNameNS(S, 'f')]) {
+    if (f.getAttribute('t') !== 'shared') continue;
+    const a = f.parentNode.getAttribute('r');
+    f.textContent = (ws[a] && ws[a].f) || f.textContent;
+    ['t', 'si', 'ref'].forEach((k) => f.removeAttribute(k));
+  }
 }
 
 const xmlEsc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -453,12 +733,11 @@ function qname(ref, name) { return ref.prefix ? ref.prefix + ':' + name : name; 
 
 function kids(n, name) { return [...n.children].filter((c) => c.namespaceURI === S && c.localName === name); }
 
-function setCell(doc, addr, val, ws) {
+/* Hücrenin <c> öğesini bulur; yoksa satırıyla birlikte doğru sıraya ekler. */
+function ensureCell(doc, addr) {
   const sheetData = doc.getElementsByTagNameNS(S, 'sheetData')[0];
   const mk = (n) => doc.createElementNS(S, qname(sheetData, n));
   const { r, c } = XLSX.utils.decode_cell(addr);
-
-  // Satırı bul ya da sırasına göre ekle.
   let row = kids(sheetData, 'row').find((x) => +x.getAttribute('r') === r + 1);
   if (!row) {
     row = mk('row');
@@ -480,18 +759,15 @@ function setCell(doc, addr, val, ws) {
     const after = kids(row, 'c').find((x) => XLSX.utils.decode_cell(x.getAttribute('r')).c > c);
     row.insertBefore(cell, after || null);
   }
+  return cell;
+}
 
+function setCell(doc, addr, val, ws) {
+  const cell = ensureCell(doc, addr);
+  const mk = (n) => doc.createElementNS(S, qname(cell, n));
   // Paylaşılan formülün ana hücresi değişiyorsa, gruptaki hücrelere açık formül yaz.
   const f0 = kids(cell, 'f')[0];
-  if (f0 && f0.getAttribute('t') === 'shared' && f0.getAttribute('ref')) {
-    const si = f0.getAttribute('si');
-    for (const f of sheetData.getElementsByTagNameNS(S, 'f')) {
-      if (f === f0 || f.getAttribute('t') !== 'shared' || f.getAttribute('si') !== si) continue;
-      const a = f.parentNode.getAttribute('r');
-      f.textContent = (ws[a] && ws[a].f) || f.textContent;
-      ['t', 'si', 'ref'].forEach((k) => f.removeAttribute(k));
-    }
-  }
+  if (f0 && f0.getAttribute('t') === 'shared' && f0.getAttribute('ref')) expandShared(doc.getElementsByTagNameNS(S, 'sheetData')[0], ws);
 
   for (const x of [...cell.children]) if (['f', 'v', 'is'].includes(x.localName)) x.remove();
   cell.removeAttribute('t');

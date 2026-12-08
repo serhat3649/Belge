@@ -15,11 +15,12 @@ input, select, textarea { font: inherit; padding: 8px; border: 1px solid var(--c
 .bar h1 { font-size: 20px; margin: 0 6px; }
 .bar .title { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bar .icon { background: transparent; color: #fff; font-size: 20px; padding: 6px 10px; }
-.menu { position: absolute; right: 8px; top: 52px; background: #fff; border-radius: 8px; box-shadow: 0 4px 16px #0003; z-index: 20; display: flex; flex-direction: column; }
+.menu { position: absolute; right: 8px; bottom: 64px; background: #fff; border-radius: 8px; box-shadow: 0 4px 16px #0003; z-index: 20; display: flex; flex-direction: column; }
 .menu button { background: #fff; text-align: left; padding: 12px 18px; }
 
 /* Ana ekran */
-.home-body { padding: 20px 16px; display: flex; flex-direction: column; gap: 12px; flex: 1; overflow: auto; }
+.home-body { padding: 16px; display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+#recent { flex: 1; overflow: auto; }
 .big { padding: 18px; font-size: 18px; background: var(--ana); color: #fff; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .alt { padding: 14px 8px; background: #fff; color: var(--ana); border: 1px solid var(--cizgi); font-size: 15px; }
@@ -32,10 +33,12 @@ input, select, textarea { font: inherit; padding: 8px; border: 1px solid var(--c
 .choices { display: flex; flex-direction: column; gap: 8px; }
 .choices button { text-align: left; padding: 12px; }
 
-/* Araç çubuğu */
-.tools { display: flex; gap: 6px; padding: 6px 8px; background: #fff; border-bottom: 1px solid var(--cizgi); overflow-x: auto; flex-shrink: 0; }
-.tools:empty { display: none; }
-.tools button { white-space: nowrap; padding: 6px 10px; font-size: 14px; }
+/* Alt araç çubuğu (tek elle kullanım) */
+.bottom { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: #fff; border-top: 1px solid var(--cizgi); flex-shrink: 0; }
+.tools { flex: 1; display: flex; gap: 6px; overflow-x: auto; min-width: 0; }
+.tools button { white-space: nowrap; padding: 10px 12px; font-size: 15px; min-height: 44px; }
+.bottom .more { min-height: 44px; padding: 0 12px; font-size: 20px; }
+.bottom .save { min-height: 44px; padding: 0 14px; font-size: 20px; background: var(--ana); }
 .tools .sep { width: 1px; background: var(--cizgi); margin: 0 2px; flex-shrink: 0; }
 #view { flex: 1; overflow: auto; position: relative; }
 
@@ -62,10 +65,10 @@ input, select, textarea { font: inherit; padding: 8px; border: 1px solid var(--c
 .docx div.raw { display: block; padding: 6px; margin: 4px 0; }
 
 /* Excel */
-.xl-bar { display: flex; gap: 6px; padding: 6px 8px; background: #fff; border-bottom: 1px solid var(--cizgi); align-items: center; }
+.xl-bar { position: absolute; left: 0; right: 0; bottom: 46px; height: 52px; display: flex; gap: 6px; padding: 6px 8px; background: #fff; border-top: 1px solid var(--cizgi); align-items: center; }
 .xl-bar .ref { width: 64px; text-align: center; font-weight: 600; color: var(--ana); }
 .xl-bar input { flex: 1; }
-.xl-wrap { overflow: auto; position: absolute; inset: 52px 0 46px 0; background: #fff; }
+.xl-wrap { overflow: auto; position: absolute; inset: 0 0 98px 0; background: #fff; }
 .xl { border-collapse: collapse; font-size: 13px; }
 .xl th, .xl td { border: 1px solid #dde2ea; padding: 3px 6px; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; height: 26px; }
 .xl th { background: #f0f3f7; color: #555; font-weight: 500; position: sticky; top: 0; z-index: 1; }
@@ -86,7 +89,7 @@ input, select, textarea { font: inherit; padding: 8px; border: 1px solid var(--c
 .sheet label { font-size: 13px; color: #5a6573; }
 .swatch { width: 32px; height: 32px; border-radius: 50%; padding: 0; border: 3px solid #fff; box-shadow: 0 0 0 1px var(--cizgi); }
 .swatch.on { box-shadow: 0 0 0 2px var(--ana); }
-.toast { position: fixed; left: 50%; bottom: 70px; transform: translateX(-50%); background: #222d; color: #fff; padding: 10px 16px; border-radius: 20px; z-index: 60; font-size: 14px; }
+.toast { position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%); background: #222d; color: #fff; padding: 10px 16px; border-radius: 20px; z-index: 60; font-size: 14px; }
 .busy { position: fixed; inset: 0; background: #fff8; display: flex; align-items: center; justify-content: center; z-index: 70; }
 .spin { width: 40px; height: 40px; border: 4px solid var(--acik); border-top-color: var(--ana); border-radius: 50%; animation: d 0.8s linear infinite; }
 @keyframes d { to { transform: rotate(360deg); } }
@@ -117,3 +120,24 @@ canvas.cad { display: block; touch-action: none; }
 .layer { display: flex; align-items: center; gap: 10px; padding: 6px 4px; font-size: 15px; }
 .layer input { width: 20px; height: 20px; }
 .layer .sw { width: 14px; height: 14px; border-radius: 3px; border: 1px solid #0003; }
+
+/* Yazdırma / PDF */
+#print { display: none; }
+@media print {
+  body > *:not(#print) { display: none !important; }
+  html, body { background: #fff; height: auto; }
+  #print { display: block; }
+  #print .docx { box-shadow: none; margin: 0; padding: 0; max-width: none; min-height: 0; zoom: 1 !important; }
+  #print .xl-print { border-collapse: collapse; font-size: 10pt; width: auto; }
+  #print .xl-print td { border: 0.5pt solid #999; padding: 2pt 4pt; white-space: nowrap; }
+  #print .xl-print td.num { text-align: right; }
+  #print tr { break-inside: avoid; }
+}
+.kv { display: flex; flex-direction: column; gap: 8px; }
+.kv div { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--acik); padding-bottom: 6px; }
+.kv span { text-align: right; word-break: break-all; }
+.metraj { max-height: 60vh; overflow: auto; }
+.metraj h3 { font-size: 15px; margin: 14px 0 6px; color: var(--ana); }
+.mt { width: 100%; border-collapse: collapse; font-size: 14px; }
+.mt th, .mt td { border-bottom: 1px solid var(--acik); padding: 6px 4px; text-align: left; }
+.mt td.num, .mt th:not(:first-child) { text-align: right; }

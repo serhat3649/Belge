@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -266,6 +268,14 @@ class MainActivity : ComponentActivity() {
                     js("App.onSaved(true, null, null)")
                 }
             }
+        }
+
+        /** Görünen sayfayı Android yazdırma ekranına gönderir ("PDF olarak kaydet" seçilebilir). */
+        @JavascriptInterface
+        fun print(name: String) = runOnUiThread {
+            val pm = getSystemService(PRINT_SERVICE) as PrintManager
+            val attrs = PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build()
+            pm.print(name, web.createPrintDocumentAdapter(name), attrs)
         }
 
         @JavascriptInterface

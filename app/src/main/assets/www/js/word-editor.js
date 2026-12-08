@@ -28,9 +28,20 @@ class WordEditor {
     this.xml = new DOMParser().parseFromString(xml, 'application/xml');
     this.body = this.xml.getElementsByTagNameNS(W, 'body')[0];
 
-    App.tool('↶ Geri al', () => document.execCommand('undo'));
-    App.tool('↷ Yinele', () => document.execCommand('redo'));
+    // Düğmeye basınca yazı alanındaki seçim kaybolmasın.
+    const keep = (b) => { b.addEventListener('mousedown', (e) => e.preventDefault()); return b; };
+    const fmt = (t, cmd) => keep(App.tool(t, () => { document.execCommand(cmd); this.dirty = true; }));
+    fmt('↶', 'undo');
+    fmt('↷', 'redo');
+    fmt('𝐁', 'bold');
+    fmt('𝐼', 'italic');
+    fmt('U̲', 'underline');
+    App.sep();
+    keep(App.tool('⊞ Satır ekle', () => this.tableRow(1)));
+    keep(App.tool('⊟ Satır sil', () => this.tableRow(-1)));
+    App.sep();
     App.tool('🔍 Bul / Değiştir', () => this.findReplace());
+    App.menuItem('PDF olarak kaydet', () => this.print());
 
     this.box = el('div', { class: 'docx', contenteditable: 'true', spellcheck: 'false' });
     this.renderBlocks(this.body, this.box);
@@ -42,6 +53,33 @@ class WordEditor {
       this.zoom = Math.min(3, Math.max(0.5, this.zoom * f));
       this.box.style.zoom = this.zoom;
     });
+  }
+
+  /* İmlecin bulunduğu tablo satırının altına boş satır ekler (dir=1) ya da satırı siler (dir=-1). */
+  tableRow(dir) {
+    const sel = getSelection();
+    const node = sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+    const tr = node && (node.nodeType === 1 ? node : node.parentElement).closest('.docx tr');
+    if (!tr) return App.toast('Önce tablodaki bir hücreye dokun');
+    if (dir < 0) {
+      if (tr.parentElement.querySelectorAll(':scope > tr').length < 2) return App.toast('Tablonun son satırı silinemez');
+      tr.remove();
+    } else {
+      const copy = tr.cloneNode(true);
+      for (const td of copy.children) {
+        const p = td.querySelector('p');
+        td.innerHTML = '';
+        td.append(p ? Object.assign(p.cloneNode(false), { innerHTML: '<br>' }) : el('p', {}, el('br')));
+      }
+      tr.after(copy);
+    }
+    this.dirty = true;
+  }
+
+  print() {
+    const c = this.box.cloneNode(true);
+    c.removeAttribute('contenteditable');
+    App.printHtml(c, false);
   }
 
   async findReplace() {
@@ -143,7 +181,7 @@ class WordEditor {
   renderTable(tbl) {
     const t = el('table', { 'data-t': this.ref(tbl) });
     for (const tr of children(tbl, 'tr')) {
-      const row = el('tr');
+      const row = el('tr', { 'data-tr': this.ref(tr) });
       for (const tc of children(tr, 'tc')) {
         const td = el('td', { 'data-c': this.ref(tc) });
         const span = child(child(tc, 'tcPr') || tc, 'gridSpan');
@@ -193,18 +231,34 @@ class WordEditor {
     return out;
   }
 
+  /* Tablo satırlarını HTML sırasıyla yeniden kurar; eklenen satırlar kaynak satırın kopyasıdır. */
   buildTable(t) {
     const tbl = this.refs[t.dataset.t];
-    t.querySelectorAll(':scope > tr > td[data-c], :scope > tbody > tr > td[data-c]').forEach((td) => {
-      const tc = this.refs[td.dataset.c];
-      const tcPr = child(tc, 'tcPr');
-      while (tc.firstChild) tc.firstChild.remove();
-      if (tcPr) tc.append(tcPr);
-      const blocks = this.buildBlocks(td);
-      // Word, her hücrede en az bir paragraf ister ve hücre paragrafla bitmelidir.
-      if (!blocks.length || blocks[blocks.length - 1].localName !== 'p') blocks.push(this.xml.createElementNS(W, 'w:p'));
-      blocks.forEach((b) => tc.append(b));
-    });
+    const used = new Set();
+    const take = (node) => { const n = used.has(node) ? node.cloneNode(true) : node; used.add(node); return n; };
+    const rows = [];
+    for (const tr of t.querySelectorAll(':scope > tr, :scope > tbody > tr')) {
+      if (tr.dataset.tr === undefined) continue;
+      const xtr = take(this.refs[tr.dataset.tr]);
+      const keepTr = children(xtr, 'tblPrEx').concat(children(xtr, 'trPr'));
+      while (xtr.firstChild) xtr.firstChild.remove();
+      keepTr.forEach((k) => xtr.append(k));
+      for (const td of tr.children) {
+        if (td.dataset.c === undefined) continue;
+        const tc = take(this.refs[td.dataset.c]);
+        const tcPr = child(tc, 'tcPr');
+        while (tc.firstChild) tc.firstChild.remove();
+        if (tcPr) tc.append(tcPr);
+        const blocks = this.buildBlocks(td);
+        // Word, her hücrede en az bir paragraf ister ve hücre paragrafla bitmelidir.
+        if (!blocks.length || blocks[blocks.length - 1].localName !== 'p') blocks.push(this.xml.createElementNS(W, 'w:p'));
+        blocks.forEach((b) => tc.append(b));
+        xtr.append(tc);
+      }
+      rows.push(xtr);
+    }
+    children(tbl, 'tr').forEach((r) => r.remove());
+    rows.forEach((r) => tbl.append(r));
     return tbl;
   }
 
@@ -217,11 +271,13 @@ class WordEditor {
     if (src) this.lastP = src;
 
     let lastRun = null;
-    const addText = (text, runSrc) => {
+    const addText = (text, runSrc, holder) => {
       if (!text) return;
       const r = this.xml.createElementNS(W, 'w:r');
-      const rPr = runSrc && child(runSrc, 'rPr');
-      if (rPr) r.append(rPr.cloneNode(true));
+      const src = runSrc && child(runSrc, 'rPr');
+      const rPr = src ? src.cloneNode(true) : this.xml.createElementNS(W, 'w:rPr');
+      applyLook(rPr, holder, e);
+      if (rPr.firstChild) r.append(rPr);
       text.split(/(\t|\n)/).forEach((part) => {
         if (part === '\t') r.append(this.xml.createElementNS(W, 'w:tab'));
         else if (part === '\n') r.append(this.xml.createElementNS(W, 'w:br'));
@@ -236,10 +292,10 @@ class WordEditor {
     };
     const walk = (node, runSrc) => {
       for (const n of node.childNodes) {
-        if (n.nodeType === 3) addText(n.textContent.replace(/ /g, ' '), runSrc || lastRun);
+        if (n.nodeType === 3) addText(n.textContent.replace(/\u00a0/g, ' '), runSrc || lastRun, node);
         else if (n.nodeType !== 1) continue;
         else if (n.dataset.raw !== undefined) p.append(this.refs[n.dataset.raw].cloneNode(true));
-        else if (n.tagName === 'BR') { if (n.nextSibling || n.parentNode !== e) addText('\n', runSrc || lastRun); }
+        else if (n.tagName === 'BR') { if (n.nextSibling || n.parentNode !== e) addText('\n', runSrc || lastRun, node); }
         else {
           const rs = n.dataset.r !== undefined ? this.refs[n.dataset.r] : runSrc;
           if (rs) lastRun = rs;
@@ -250,6 +306,38 @@ class WordEditor {
     walk(e, null);
     return p;
   }
+}
+
+/* Ekranda görünen kalın/italik/altı çizili durumunu run özelliklerine işler. */
+function applyLook(rPr, holder, para) {
+  const cs = getComputedStyle(holder);
+  let under = false;
+  for (let n = holder; n && n !== para.parentElement; n = n.parentElement) {
+    if (getComputedStyle(n).textDecorationLine.includes('underline')) { under = true; break; }
+  }
+  setFlag(rPr, 'b', +cs.fontWeight >= 600);
+  setFlag(rPr, 'i', cs.fontStyle === 'italic');
+  const u = child(rPr, 'u');
+  const hasU = !!u && attr(u, 'val') !== 'none';
+  if (under !== hasU) setFlag(rPr, 'u', under, 'single');
+}
+
+/* rPr içindeki öğelerin şemadaki sırası (Word sıraya dikkat eder). */
+const RPR_ORDER = ['rStyle', 'rFonts', 'b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint',
+  'noProof', 'snapToGrid', 'vanish', 'webHidden', 'color', 'spacing', 'w', 'kern', 'position', 'sz', 'szCs', 'highlight', 'u', 'effect',
+  'bdr', 'shd', 'fitText', 'vertAlign', 'rtl', 'cs', 'em', 'lang', 'eastAsianLayout', 'specVanish', 'oMath'];
+
+function setFlag(rPr, name, value, val) {
+  const cur = child(rPr, name);
+  const isOn = !!cur && !['0', 'false', 'off', 'none'].includes(attr(cur, 'val'));
+  if (isOn === value && !(value && val && cur && attr(cur, 'val') !== val)) return;
+  if (cur) cur.remove();
+  if (!value) return;
+  const n = rPr.ownerDocument.createElementNS(W, 'w:' + name);
+  if (val) n.setAttributeNS(W, 'w:val', val);
+  const rank = RPR_ORDER.indexOf(name);
+  const after = [...rPr.children].find((c) => RPR_ORDER.indexOf(c.localName) > rank);
+  rPr.insertBefore(n, after || null);
 }
 
 /* XML yardımcıları */
