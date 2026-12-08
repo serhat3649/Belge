@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Belge</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<section id="home">
+  <header class="bar"><h1>Belge</h1></header>
+  <div class="home-body">
+    <button class="big" id="btnOpen">📂 Dosya aç</button>
+    <button class="big alt" id="btnMerge">📑 PDF birleştir</button>
+    <p class="hint">PDF, Word (.docx) ve Excel (.xlsx) dosyalarını açıp düzeltebilirsin.
+      Dosya yöneticisinden "Birlikte aç → Belge" ile de açılır.</p>
+  </div>
+</section>
+
+<section id="editor" hidden>
+  <header class="bar">
+    <button class="icon" id="btnBack" title="Geri">←</button>
+    <div class="title" id="docName"></div>
+    <button class="icon" id="btnSave" title="Kaydet">💾</button>
+    <button class="icon" id="btnMenu" title="Diğer">⋮</button>
+  </header>
+  <div id="menu" class="menu" hidden>
+    <button data-act="saveas">Farklı kaydet</button>
+    <button data-act="share">Paylaş</button>
+  </div>
+  <nav id="tools" class="tools"></nav>
+  <main id="view"></main>
+</section>
+
+<div id="modal" class="modal" hidden>
+  <div class="sheet">
+    <div id="modalBody"></div>
+    <div class="row end" id="modalBtns"></div>
+  </div>
+</div>
+<div id="toast" class="toast" hidden></div>
+<div id="busy" class="busy" hidden><div class="spin"></div></div>
+
+<script src="lib/pdf.min.js"></script>
+<script src="lib/pdf-lib.min.js"></script>
+<script src="lib/fontkit.umd.min.js"></script>
+<script src="lib/jszip.min.js"></script>
+<script src="lib/xlsx.full.min.js"></script>
+<script src="js/core.js"></script>
+<script src="js/pdf-editor.js"></script>
+<script src="js/word-editor.js"></script>
+<script src="js/excel-editor.js"></script>
+<script>App.init();</script>
+</body>
+</html>
