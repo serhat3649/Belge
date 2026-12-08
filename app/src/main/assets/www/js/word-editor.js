@@ -36,6 +36,7 @@ class WordEditor {
     fmt('𝐁', 'bold');
     fmt('𝐼', 'italic');
     fmt('U̲', 'underline');
+    keep(App.tool('🗑', () => this.erase()));
     App.sep();
     keep(App.tool('⊞ Satır ekle', () => this.tableRow(1)));
     keep(App.tool('⊟ Satır sil', () => this.tableRow(-1)));
@@ -53,6 +54,23 @@ class WordEditor {
       this.zoom = Math.min(3, Math.max(0.5, this.zoom * f));
       this.box.style.zoom = this.zoom;
     });
+  }
+
+  /* Seçili yazıyı, seçim yoksa imlecin bulunduğu paragrafı siler (Geri al ile döner). */
+  erase() {
+    const sel = getSelection();
+    if (!sel.rangeCount || !this.box.contains(sel.anchorNode)) return App.toast('Önce silinecek yazıyı seç ya da paragrafa dokun');
+    if (sel.isCollapsed) {
+      const n = sel.anchorNode;
+      const para = (n.nodeType === 1 ? n : n.parentElement).closest('.docx p, .docx div.raw');
+      if (!para) return;
+      const r = document.createRange();
+      r.selectNode(para);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+    document.execCommand('delete');
+    this.dirty = true;
   }
 
   /* İmlecin bulunduğu tablo satırının altına boş satır ekler (dir=1) ya da satırı siler (dir=-1). */

@@ -102,6 +102,24 @@ function toCanvas(src, max) {
   return c;
 }
 
+/* Noktanın doğru parçasına uzaklığı */
+function segDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const L = dx * dx + dy * dy;
+  const t = L ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L)) : 0;
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+}
+
+/* Nokta çokgenin içinde mi? (q: [[x,y]…]) */
+function inPoly(q, x, y) {
+  let c = false;
+  for (let i = 0, j = q.length - 1; i < q.length; j = i++) {
+    if ((q[i][1] > y) !== (q[j][1] > y) && x < ((q[j][0] - q[i][0]) * (y - q[i][1])) / (q[j][1] - q[i][1]) + q[i][0]) c = !c;
+  }
+  return c;
+}
+
 const Recent = {
   KEY: 'recent',
   list() { try { return JSON.parse(localStorage.getItem(this.KEY)) || []; } catch { return []; } },
@@ -290,7 +308,8 @@ const App = {
     t.textContent = msg;
     t.hidden = false;
     clearTimeout(this._t);
-    this._t = setTimeout(() => { t.hidden = true; }, msg.startsWith('Hata') ? 6000 : 2500);
+    t.onclick = () => { t.hidden = true; };
+    this._t = setTimeout(() => { t.hidden = true; }, msg.startsWith('Hata') ? 7000 : 4000);
   },
 
   /* Alttan açılan pencere. buttons: [{text, value, primary}] → seçilen değerle çözülür. */

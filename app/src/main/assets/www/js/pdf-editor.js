@@ -85,7 +85,7 @@ class PdfEditor {
     this.color = COLORS[0];
     this.size = 12;
     this.stamp = null;      // yerleştirilecek imza/kaşe {src, ratio, w}
-    this.history = [];      // geri al için: {list, item, p}
+    this.history = [];      // geri al için: {list, item, p, at?} (at varsa silinmişti, geri konur)
   }
 
   async append(bytes) {
@@ -109,6 +109,7 @@ class PdfEditor {
     T('🖊 Kalem', 'pen');
     this.btnSign = App.tool('✍ İmza/Kaşe', () => this.chooseStamp(), 'mode');
     T('📄 Sayfalar', 'pages');
+    T('🗑 Sil', 'erase');
     App.sep();
     App.tool('🔍', () => this.search());
     App.tool('🎨', () => this.pickColor());
@@ -135,6 +136,7 @@ class PdfEditor {
 
   setMode(m) {
     this.mode = m;
+    if (m === 'erase') App.toast('Silmek istediğin yazıya, çizime ya da imzaya dokun');
     $('#view').className = 'mode-' + m;
     this.layout();
   }
@@ -249,6 +251,7 @@ class PdfEditor {
       const [x, y] = at(e);
       if (this.mode === 'text') this.editText(p, { x, y, rot: p.vp.rotation, text: '', size: this.size, color: this.color }, true);
       if (this.mode === 'sign' && this.stamp) this.placeStamp(p, x, y);
+      if (this.mode === 'erase') { const r = layer.getBoundingClientRect(); this.erase(p, e.clientX - r.left, e.clientY - r.top); }
     });
 
     let cur = null;
@@ -491,11 +494,44 @@ class PdfEditor {
     if (c) this.color = c;
   }
 
+  /* Dokunulan sayfadaki en üstteki notu (yazı, imza/kaşe, kalem çizgisi) siler. */
+  erase(p, X, Y) {
+    const vp = p.vp;
+    const V = (x, y) => vp.convertToViewportPoint(x, y);
+    // Nesnenin dört köşesi (PDF uzayında sağ/aşağı yönleriyle) → ekran
+    const box = (o, w, h) => {
+      const a = o.rot * Math.PI / 180;
+      const r = [Math.cos(a), Math.sin(a)];
+      const d = [Math.sin(a), -Math.cos(a)];
+      return [[0, 0], [w, 0], [w, h], [0, h]].map(([u, v]) => V(o.x + r[0] * u + d[0] * v, o.y + r[1] * u + d[1] * v));
+    };
+    const textBox = (t) => box(t, Math.max(...t.text.split('\n').map((l) => l.length)) * t.size * 0.6, t.text.split('\n').length * LINE * t.size);
+    const lists = [
+      [p.images, (im) => inPoly(box(im, im.w, im.h), X, Y)],
+      [p.texts, (t) => inPoly(textBox(t), X, Y)],
+      [p.strokes, (s) => s.pts.some((q, i) => i && segDist(X, Y, ...V(...s.pts[i - 1]), ...V(...q)) < 14)],
+    ];
+    for (const [list, hit] of lists) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (!hit(list[i])) continue;
+        const [item] = list.splice(i, 1);
+        this.history.push({ list, item, p, at: i });
+        this.dirty = true;
+        this.paintNotes(p);
+        return;
+      }
+    }
+    App.toast('Burada silinecek bir not yok');
+  }
+
   undo() {
     const h = this.history.pop();
     if (!h) return App.toast('Geri alınacak bir şey yok');
-    const i = h.list.indexOf(h.item);
-    if (i >= 0) h.list.splice(i, 1);
+    if (h.at !== undefined) h.list.splice(h.at, 0, h.item);
+    else {
+      const i = h.list.indexOf(h.item);
+      if (i >= 0) h.list.splice(i, 1);
+    }
     this.paintNotes(h.p);
   }
 

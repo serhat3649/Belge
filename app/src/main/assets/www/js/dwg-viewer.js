@@ -60,8 +60,10 @@ class DwgViewer {
     this.flash = null;          // aramada bulunan yazının konumu
     this.unit = UNIT_NAME[dwg.unitCode] || 'birim';
     const id = info.uri || info.name;
-    this.keys = { notes: 'dwgnot:' + id, views: 'dwggor:' + id };
+    this.keys = { notes: 'dwgnot:' + id, views: 'dwggor:' + id, measures: 'dwgolc:' + id };
     this.notes = DwgStore.get(this.keys.notes);
+    this.measures = DwgStore.get(this.keys.measures);   // {kind:'len', a, b} | {kind:'area', pts}
+    this.loupe = null;          // basılı tutunca büyüteç (ekran konumu)
   }
 
   /* ---------- arayüz ---------- */
@@ -73,6 +75,7 @@ class DwgViewer {
     M('📏 Ölç', 'measure');
     M('⬠ Alan', 'area');
     App.tool('✏ Not', () => this.noteUi(), 'mode');
+    M('🗑 Sil', 'erase');
     App.sep();
     App.tool('⤢ Tümü', () => { this.fit(); this.draw(); });
     App.tool('🗂 Katman', () => this.layerUi());
@@ -87,6 +90,9 @@ class DwgViewer {
     App.menuItem('Ölçekli PDF (A4/A3)', () => this.scaledPdfUi());
     App.menuItem('İki çizimi karşılaştır', () => this.compareUi());
     App.menuItem('Zemin: koyu / açık', () => { this.dark = !this.dark; this.draw(); });
+    App.menuItem('Tüm ölçüleri sil', async () => {
+      if (await App.confirm('Bu çizimdeki tüm ölçüler silinsin mi?')) { this.measures = []; this.saveMeasures(); }
+    });
     $('#btnSave').hidden = true;
 
     this.canvas = el('canvas', { class: 'cad' });
@@ -113,7 +119,13 @@ class DwgViewer {
     }
     this.mode = m;
     this.pts = [];
-    const hint = { info: 'Bir çizgiye ya da bloğa dokun', measure: 'İki noktaya dokun (uç noktalara yapışır)', area: 'Köşelere sırayla dokun, bitirmek için ilk noktaya dokun' }[m];
+    const hold = ' — tam yeri seçmek için basılı tut';
+    const hint = {
+      info: 'Bir çizgiye ya da bloğa dokun',
+      measure: 'İki noktaya dokun (uçlara yapışır)' + hold,
+      area: 'Köşelere sırayla dokun, bitirmek için ilk noktaya dokun' + hold,
+      erase: 'Silmek istediğin ölçüye ya da nota dokun',
+    }[m];
     if (hint) App.toast(hint);
     this.draw();
   }
@@ -160,6 +172,7 @@ class DwgViewer {
     let moved = 0;
     let lastTap = 0;
     let drag = null;   // not modunda çizilen bulut/ok
+    let hold = 0;      // basılı tutma zamanlayıcısı (büyüteç)
     const pos = (e) => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     const state = () => {
       const a = [...pts.values()];
@@ -170,15 +183,22 @@ class DwgViewer {
       c.setPointerCapture(e.pointerId);
       pts.set(e.pointerId, pos(e));
       last = state();
+      clearTimeout(hold);
       if (pts.size === 1) {
         moved = 0;
+        if (['measure', 'area', 'info', 'erase'].includes(this.mode)) {
+          const p0 = pos(e);
+          hold = setTimeout(() => { this.loupe = p0; this.draw(); }, 300);
+        }
         if (this.mode === 'note' && this.noteKind !== 'text') drag = { kind: this.noteKind, a: this.toWorld(...pos(e)), b: this.toWorld(...pos(e)) };
       } else drag = null;
     });
     c.addEventListener('pointermove', (e) => {
       if (!pts.has(e.pointerId)) return;
       pts.set(e.pointerId, pos(e));
+      if (this.loupe && pts.size === 1) { this.loupe = pos(e); this.schedule(); return; }
       const s = state();
+      if (Math.hypot(s.x - last.x, s.y - last.y) > 0 && moved + Math.hypot(s.x - last.x, s.y - last.y) > 8) clearTimeout(hold);
       if (drag && pts.size === 1) { drag.b = this.toWorld(s.x, s.y); this.preview = drag; moved += 1; this.schedule(); return; }
       if (pts.size >= 2 && last.d) this.zoomAt(s.x, s.y, s.d / last.d);
       this.tx += s.x - last.x;
@@ -192,6 +212,12 @@ class DwgViewer {
       const single = pts.size === 1;
       pts.delete(e.pointerId);
       last = pts.size ? state() : null;
+      clearTimeout(hold);
+      if (this.loupe) {
+        const [X, Y] = this.loupe;
+        this.loupe = null;
+        return this.tap(X, Y);
+      }
       if (drag) {
         const d = drag;
         drag = null;
@@ -222,25 +248,58 @@ class DwgViewer {
   tap(X, Y) {
     if (this.mode === 'info') return this.info(X, Y);
     if (this.mode === 'note') return this.addTextNote(this.toWorld(X, Y));
+    if (this.mode === 'erase') return this.erase(X, Y);
     const p = this.snapped(X, Y);
     if (this.mode === 'measure') {
-      if (this.pts.length >= 2) this.pts = [];
       this.pts.push(p);
       if (this.pts.length === 2) {
-        const [[ax, ay], [bx, by]] = this.pts;
-        App.toast(`Uzunluk: ${fmtNum(Math.hypot(bx - ax, by - ay))} ${this.unit}  (ΔX ${fmtNum(Math.abs(bx - ax))}, ΔY ${fmtNum(Math.abs(by - ay))})`);
+        this.measures.push({ kind: 'len', a: this.pts[0], b: this.pts[1] });
+        this.pts = [];
+        this.saveMeasures();
       }
     } else if (this.mode === 'area') {
-      if (this.closed) { this.pts = []; this.closed = false; }
       const first = this.pts[0];
       if (first && this.pts.length > 2 && Math.hypot(...this.toScreen(...first).map((v, i) => v - [X, Y][i])) < 24) {
-        this.closed = true;
-        const per = this.pts.reduce((s, q, i) => s + Math.hypot(q[0] - this.pts[(i + 1) % this.pts.length][0], q[1] - this.pts[(i + 1) % this.pts.length][1]), 0);
-        const mm2 = polyArea(this.pts) * this.dwg.unitMm ** 2;
-        App.toast(`Alan: ${fmtNum(mm2 / 1e6, 3)} m²   Çevre: ${fmtNum((per * this.dwg.unitMm) / 1000, 3)} m`);
+        this.measures.push({ kind: 'area', pts: this.pts });
+        this.pts = [];
+        this.saveMeasures();
       } else this.pts.push(p);
     }
     this.draw();
+  }
+
+  saveMeasures() { DwgStore.set(this.keys.measures, this.measures); this.draw(); }
+
+  lenText(d) {
+    const extra = this.unit === 'mm' && d >= 1000 ? ` (${fmtNum(d / 1000)} m)` : this.unit === 'cm' && d >= 100 ? ` (${fmtNum(d / 100)} m)` : '';
+    return `${fmtNum(d)} ${this.unit}${extra}`;
+  }
+
+  areaText(pts) {
+    const per = pts.reduce((s, q, i) => s + Math.hypot(q[0] - pts[(i + 1) % pts.length][0], q[1] - pts[(i + 1) % pts.length][1]), 0);
+    return `${fmtNum((polyArea(pts) * this.dwg.unitMm ** 2) / 1e6)} m²  •  Ç ${fmtNum((per * this.dwg.unitMm) / 1000)} m`;
+  }
+
+  /* Dokunulan yere en yakın ölçüyü ya da notu siler. */
+  erase(X, Y) {
+    const S = (p) => this.toScreen(...p);
+    const near = (pts, closed) => {
+      const q = pts.map(S);
+      if (closed) q.push(q[0]);
+      return q.some((a, i) => i && segDist(X, Y, ...q[i - 1], ...a) < 18);
+    };
+    const inside = (pts) => inPoly(pts.map(S), X, Y);
+    const rect = (a, b) => [a, [b[0], a[1]], b, [a[0], b[1]]];
+    const hitM = (m) => (m.kind === 'len' ? near([m.a, m.b]) : near(m.pts, true) || inside(m.pts));
+    const hitN = (n) => (n.kind === 'cloud' ? inside(rect(n.a, n.b)) || near(rect(n.a, n.b), true)
+      : n.kind === 'arrow' ? near([n.a, n.b]) : Math.hypot(...S(n.a).map((v, i) => v - [X, Y][i])) < 40);
+    for (let i = this.measures.length - 1; i >= 0; i--) {
+      if (hitM(this.measures[i])) { this.measures.splice(i, 1); this.saveMeasures(); return App.toast('Ölçü silindi'); }
+    }
+    for (let i = this.notes.length - 1; i >= 0; i--) {
+      if (hitN(this.notes[i])) { this.notes.splice(i, 1); this.saveNotes(); return App.toast('Not silindi'); }
+    }
+    App.toast('Burada silinecek ölçü ya da not yok');
   }
 
   /* ---------- nesne bilgisi ---------- */
@@ -556,18 +615,32 @@ class DwgViewer {
       }
       g.stroke();
     }
+    if (this.space === this.dwg.model) {
+      g.lineWidth = 2;
+      for (const ms of this.measures) {
+        g.strokeStyle = '#ffb300';
+        g.fillStyle = '#ffb30033';
+        const q = (ms.kind === 'len' ? [ms.a, ms.b] : ms.pts).map(S);
+        g.beginPath();
+        q.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+        if (ms.kind === 'area') { g.closePath(); g.fill(); }
+        g.stroke();
+        for (const [x, y] of q) { g.beginPath(); g.arc(x, y, 3, 0, 7); g.fillStyle = '#ffb300'; g.fill(); }
+        if (ms.kind === 'len') label(g, this.lenText(Math.hypot(ms.b[0] - ms.a[0], ms.b[1] - ms.a[1])), (q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2);
+        else label(g, this.areaText(ms.pts), q.reduce((s2, p) => s2 + p[0], 0) / q.length, q.reduce((s2, p) => s2 + p[1], 0) / q.length);
+      }
+    }
     if (this.pts.length) {
       g.strokeStyle = '#ffb300';
-      g.fillStyle = '#ffb30033';
       g.lineWidth = 2;
       const scr = this.pts.map(S);
       g.beginPath();
       scr.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
-      if (this.mode === 'area' && this.closed) { g.closePath(); g.fill(); }
       g.stroke();
       g.fillStyle = '#ffb300';
       for (const [x, y] of scr) { g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill(); }
     }
+    if (this.loupe) this.drawLoupe(g, dpr);
     if (this.flash) {
       const [x, y] = S(this.flash);
       g.strokeStyle = '#ffb300';
@@ -576,6 +649,51 @@ class DwgViewer {
       g.arc(x, y, 30, 0, 7);
       g.stroke();
     }
+  }
+
+  /* Parmağın altını 4 kat büyütüp parmağın üstünde gösterir; yapışılacak nokta yeşil halka. */
+  drawLoupe(g, dpr) {
+    const [X, Y] = this.loupe;
+    const R = 64;
+    const Z = 4;
+    const cx = X;
+    const cy = Y - R - 50 < R ? Y + R + 50 : Y - R - 50;
+    const lc = (this.loupeCanvas ||= el('canvas'));
+    lc.width = lc.height = Math.round(2 * R * dpr);
+    const lg = lc.getContext('2d');
+    lg.setTransform(1, 0, 0, 1, 0, 0);
+    lg.fillStyle = this.dark ? '#1e2329' : '#ffffff';
+    lg.fillRect(0, 0, lc.width, lc.height);
+    const [wx, wy] = this.toWorld(X, Y);
+    const s = this.s * Z;
+    this.drawSpace(lg, this.space, [s, 0, 0, -s, R - wx * s, R + wy * s], dpr, 2 * R, 2 * R);
+    lg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    lg.strokeStyle = '#ffb300';
+    lg.lineWidth = 1;
+    lg.beginPath();
+    lg.moveTo(R - 12, R); lg.lineTo(R + 12, R); lg.moveTo(R, R - 12); lg.lineTo(R, R + 12);
+    lg.stroke();
+    const sp = this.space.snapNear(wx, wy, 22 / this.s);
+    if (sp) {
+      lg.strokeStyle = '#00e676';
+      lg.lineWidth = 2;
+      lg.beginPath();
+      lg.arc(R + (sp[0] - wx) * s, R - (sp[1] - wy) * s, 7, 0, 7);
+      lg.stroke();
+    }
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.beginPath();
+    g.arc(cx * dpr, cy * dpr, R * dpr, 0, 7);
+    g.clip();
+    g.drawImage(lc, (cx - R) * dpr, (cy - R) * dpr);
+    g.restore();
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.arc(cx, cy, R, 0, 7);
+    g.stroke();
   }
 
   /* ---------- PDF ---------- */
@@ -672,4 +790,17 @@ function arrow(g, a, b) {
   g.lineTo(...b);
   g.lineTo(b[0] - 16 * Math.cos(ang + 0.4), b[1] - 16 * Math.sin(ang + 0.4));
   g.stroke();
+}
+
+/* Okunaklı etiket: koyu kutu içinde beyaz yazı */
+function label(g, text, x, y) {
+  g.font = 'bold 13px DejaVu, sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  const w = g.measureText(text).width + 12;
+  g.fillStyle = '#000000cc';
+  g.fillRect(x - w / 2, y - 11, w, 22);
+  g.fillStyle = '#ffffff';
+  g.fillText(text, x, y);
+  g.textAlign = 'left';
 }

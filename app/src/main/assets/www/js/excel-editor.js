@@ -38,6 +38,7 @@ class ExcelEditor {
 
     App.tool('𝐁', () => this.restyle({ bold: !this.isBold(this.selAddr()) }));
     App.tool('🎨', () => this.fillUi());
+    App.tool('🗑', () => this.clearUi());
     App.sep();
     App.tool('＋Satır', () => this.shiftOp('r', 1));
     App.tool('－Satır', () => this.shiftOp('r', -1));
@@ -175,8 +176,8 @@ class ExcelEditor {
       const old = this.ws[addr];
       const val = parseInput(text, old);
       (this.edits[this.path] ||= {})[addr] = { val, old };
-      this.ws[addr] = val.kind === 'empty' ? undefined
-        : val.kind === 'formula' ? { t: 'n', f: val.f, z: old?.z }
+      if (val.kind === 'empty') delete this.ws[addr];
+      else this.ws[addr] = val.kind === 'formula' ? { t: 'n', f: val.f, z: old?.z }
         : val.kind === 'num' ? { t: 'n', v: val.n, z: old?.z, w: old?.z ? XLSX.SSF.format(old.z, val.n) : String(val.n) }
         : { t: 's', v: val.s, w: val.s };
       recalc(this.wb);
@@ -241,13 +242,34 @@ class ExcelEditor {
     if (r) this.restyle({ fill: r.rgb });
   }
 
-  /* Seçili hücrenin stilini kopyalayıp değiştirir (kalın aç/kapa ya da dolgu). */
+  /* Seçili hücrenin içeriğini ve/veya biçimini siler. */
+  async clearUi() {
+    if (!this.sel) return App.toast('Önce bir hücre seç');
+    const r = await App.choose(`${this.selAddr()} hücresi`, [
+      { text: 'İçeriği sil', value: 'content' },
+      { text: 'Biçimi sil (kalın, renk…)', value: 'format' },
+      { text: 'İkisini de sil', value: 'both' },
+    ]);
+    if (!r) return;
+    if (r !== 'format') { this.input.value = ''; this.commit(0); }
+    if (r !== 'content') await this.restyle({ reset: true });
+  }
+
+  /* Seçili hücrenin stilini kopyalayıp değiştirir (kalın aç/kapa, dolgu ya da sıfırlama). */
   async restyle(change) {
     const addr = this.selAddr();
     if (!addr) return App.toast('Önce bir hücre seç');
     if (!this.section('cellXfs')) return App.toast('Bu dosyada biçim bilgisi yok');
     const doc = await this.sheetDoc(this.path);
     const cell = ensureCell(doc, addr);
+    if (change.reset) {
+      cell.removeAttribute('s');
+      this.sMap.delete(addr);
+      this.zip.file(this.path, serialize(doc));
+      this.changed = true;
+      this.dirty = true;
+      return this.paint(this.sel);
+    }
     const s = +(cell.getAttribute('s') || 0);
     const key = s + '|' + JSON.stringify(change);
     if (this.styleCache[key] === undefined) {
@@ -562,7 +584,7 @@ function recalc(wb) {
   };
   for (const sh of wb.SheetNames) {
     for (const addr of Object.keys(wb.Sheets[sh])) {
-      if (addr[0] !== '!' && wb.Sheets[sh][addr].f) { try { val(sh, addr); } catch { /* Excel'deki değer kalsın */ } }
+      if (addr[0] !== '!' && wb.Sheets[sh][addr]?.f) { try { val(sh, addr); } catch { /* Excel'deki değer kalsın */ } }
     }
   }
 }

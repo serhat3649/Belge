@@ -487,14 +487,6 @@ function hatchRing(bp) {
 /* Adsız (*U…) dinamik blokları tek başlık altında toplar. */
 function blockLabel(name) { return /^\*U\d+$/i.test(name) ? '(dinamik blok)' : name; }
 
-function segDist(px, py, ax, ay, bx, by) {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const L = dx * dx + dy * dy;
-  const t = L ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L)) : 0;
-  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
-}
-
 /* Çokgen alanı (shoelace) */
 function polyArea(pts) {
   let a = 0;
