@@ -110,3 +110,10 @@ img.ann { object-fit: fill; }
 .scan-item .row { justify-content: space-between; }
 .cropper { width: 100%; touch-action: none; display: block; margin: 8px auto; }
 .hint { color: #5a6573; font-size: 14px; line-height: 1.5; }
+
+/* DWG */
+canvas.cad { display: block; touch-action: none; }
+.layers { max-height: 50vh; overflow: auto; display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+.layer { display: flex; align-items: center; gap: 10px; padding: 6px 4px; font-size: 15px; }
+.layer input { width: 20px; height: 20px; }
+.layer .sw { width: 14px; height: 14px; border-radius: 3px; border: 1px solid #0003; }

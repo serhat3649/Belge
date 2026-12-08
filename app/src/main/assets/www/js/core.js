@@ -7,9 +7,10 @@ const MIME = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
   images: ['image/jpeg', 'image/png', 'image/webp'],
+  cad: ['image/vnd.dwg', 'image/x-dwg', 'application/acad', 'application/dwg', 'application/x-dwg', 'image/vnd.dxf', 'application/dxf', 'application/octet-stream'],
 };
-const OPENABLE = [MIME.pdf, MIME.docx, MIME.xlsx, MIME.xlsm];
-const ICON = { pdf: '📕', docx: '📘', xlsx: '📗' };
+const OPENABLE = [MIME.pdf, MIME.docx, MIME.xlsx, MIME.xlsm, ...MIME.cad];
+const ICON = { pdf: '📕', docx: '📘', xlsx: '📗', dwg: '📐' };
 
 const $ = (s) => document.querySelector(s);
 
@@ -72,6 +73,7 @@ function kindOf(info) {
   if (ext === 'pdf' || info.mime === MIME.pdf) return 'pdf';
   if (ext === 'docx' || info.mime === MIME.docx) return 'docx';
   if (ext === 'xlsx' || ext === 'xlsm' || info.mime === MIME.xlsx || info.mime === MIME.xlsm) return 'xlsx';
+  if (ext === 'dwg' || ext === 'dxf' || /dwg|dxf|acad/.test(info.mime)) return 'dwg';
   return null;
 }
 
