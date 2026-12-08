@@ -4,13 +4,17 @@
 
 App.editors.dwg = {
   lib: null,
+  /* Kütüphane klasik betik olarak yüklenir ve wasm baytları elle verilir;
+     böylece WebView'in dosya türü (MIME) tahminine bağlı kalmaz. */
   async loadLib() {
     if (this.lib) return this.lib;
-    const base = new URL('lib/dwg/', document.baseURI).href;
-    const { default: createModule } = await import(base + 'libredwg-web.js');
-    window.createModule = createModule;
-    await new Promise((res, rej) => document.head.append(el('script', { src: base + 'libredwg-wrapper.js', onload: res, onerror: rej })));
-    this.lib = await window['libredwg-web'].LibreDwg.create(base);
+    const script = (src) => new Promise((res, rej) => document.head.append(el('script', { src, onload: res, onerror: () => rej(new Error(src + ' yüklenemedi')) })));
+    await script('lib/dwg/libredwg-web.js');
+    await script('lib/dwg/libredwg-wrapper.js');
+    const r = await fetch('lib/dwg/libredwg-web.wasm');
+    if (!r.ok) throw new Error('DWG motoru yüklenemedi');
+    const inst = await window.createModule({ wasmBinary: await r.arrayBuffer() });
+    this.lib = window['libredwg-web'].LibreDwg.createByWasmInstance(inst);
     return this.lib;
   },
   async open(bytes, info) {

@@ -280,7 +280,7 @@ const App = {
     t.textContent = msg;
     t.hidden = false;
     clearTimeout(this._t);
-    this._t = setTimeout(() => { t.hidden = true; }, 2500);
+    this._t = setTimeout(() => { t.hidden = true; }, msg.startsWith('Hata') ? 6000 : 2500);
   },
 
   /* Alttan açılan pencere. buttons: [{text, value, primary}] → seçilen değerle çözülür. */
