@@ -12,7 +12,7 @@ Kutlu Elektromekanik — telefonda PDF, Word ve Excel okuma/düzeltme uygulamas�
 - **DWG/DXF:** katmanlar, nesne bilgisi ve koordinat, uzunluk/alan ölçme, metraj (katman uzunlukları, blok adetleri → Excel), yazı arama, paftalar, çizgi tipleri, revizyon notu (bulut/ok/yazı), kayıtlı görünümler, iki çizimi karşılaştırma, görünüm ve ölçekli PDF
 - Araç düğmeleri ekranın altında (tek elle kullanım); her bölümde Geri/İleri ve Sil
 - DWG ölçümünde basılı tutunca büyüteç; ölçüler çizim üstünde kalıcı yazılır
-- Yeni boş Word/Excel, son açılanlar, Kaydet / Farklı kaydet / Paylaş, iki parmakla yakınlaştırma
+- Telefonda dosya arama ve İndirilenler/WhatsApp belgeleri listesi (Tüm dosyalara erişim izniyle), yeni boş Word/Excel, son açılanlar, Kaydet / Farklı kaydet / Paylaş, iki parmakla yakınlaştırma
 - Dosya yöneticisinden "Birlikte aç → Belge"
 
 ## Kurulum
@@ -20,5 +20,5 @@ Kutlu Elektromekanik — telefonda PDF, Word ve Excel okuma/düzeltme uygulamas�
 
 ## Yapı
 - `app/src/main/java/.../MainActivity.kt` — WebView kabuğu, dosya açma/kaydetme köprüsü
-- `app/src/main/assets/www/` — arayüz (`js/core.js`, `js/pdf-editor.js`, `js/scan.js`, `js/ocr.js`, `js/word-editor.js`, `js/excel-editor.js`, `js/dwg-scene.js`, `js/dwg-viewer.js`)
+- `app/src/main/assets/www/` — arayüz (`js/core.js`, `js/files.js`, `js/pdf-editor.js`, `js/scan.js`, `js/ocr.js`, `js/word-editor.js`, `js/excel-editor.js`, `js/dwg-scene.js`, `js/dwg-viewer.js`)
 - `assets/www/lib/` — pdf.js, pdf-lib, JSZip, SheetJS, DejaVu Sans yazı tipi, libredwg-web (GPL-3.0, DWG okuma), Tesseract.js (Apache-2.0, yazı tanıma), Tabler simgeleri (MIT; `tools/ikonlar.py` ile alt küme)

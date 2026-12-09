@@ -24,12 +24,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--vurgu); bor
 
 /* Ana ekran */
 .home-body { padding: 16px; display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
-#recent { flex: 1; overflow: auto; }
 .big { padding: 16px; font-size: 17px; font-weight: 500; background: var(--ana); color: #fff; border-radius: 16px; }
 .big .ti { font-size: 22px; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .alt { padding: 14px 10px; background: #fff; color: var(--ana); border: 1px solid var(--cizgi); font-size: 15px; border-radius: 16px; justify-content: flex-start; }
-#recent h2 { font-size: 13px; font-weight: 500; color: var(--ikincil); margin: 6px 4px 8px; text-transform: none; }
 .recent { display: flex; gap: 4px; margin-bottom: 8px; background: #fff; border: 1px solid var(--cizgi); border-radius: 14px; }
 .recent .open { flex: 1; justify-content: flex-start; gap: 12px; background: transparent; text-align: left; color: var(--yazi); min-width: 0; padding: 12px; }
 .recent .open .ti { color: var(--ana); font-size: 22px; }
@@ -165,3 +163,17 @@ canvas.cad { display: block; touch-action: none; }
 .info-actions button.on { background: var(--ana); color: #fff; }
 .xl td.rng { background: #dbe6f5; }
 .xl-bar input[readonly] { font-size: 13px; background: var(--acik); }
+
+/* Ana ekran: arama ve listeler */
+.search { display: flex; align-items: center; gap: 8px; background: #fff; border: 1px solid var(--cizgi); border-radius: 16px; padding: 0 6px 0 14px; color: var(--ikincil); }
+.search input { border: 0; padding: 12px 0; outline: none; background: transparent; }
+.search input::-webkit-search-cancel-button { display: none; }
+.search .x { background: transparent; padding: 8px; color: var(--ikincil); }
+#lists { flex: 1; overflow: auto; min-height: 0; }
+#lists h2 { font-size: 13px; font-weight: 500; color: var(--ikincil); margin: 10px 4px 8px; }
+.recent .nm { display: flex; flex-direction: column; min-width: 0; }
+.recent .nm span, .recent .nm small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recent .nm small { font-size: 12px; margin-top: 2px; }
+#lists .more { width: 100%; background: transparent; color: var(--ana); padding: 10px; }
+.perm { background: #fff; border: 1px solid var(--cizgi); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.perm p { margin: 4px 0 0; font-size: 13px; color: var(--ikincil); line-height: 1.4; }

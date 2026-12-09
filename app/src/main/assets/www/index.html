@@ -12,7 +12,16 @@
 <section id="home">
   <header class="bar"><h1>Belge</h1></header>
   <div class="home-body">
-    <div id="recent"></div>
+    <div id="lists">
+      <div id="results"></div>
+      <div id="recent"></div>
+      <div id="downloads"></div>
+    </div>
+    <label class="search" id="searchBox" hidden>
+      <i class="ti ti-search"></i>
+      <input id="q" type="search" placeholder="Telefonda dosya ara" enterkeyhint="search" autocomplete="off">
+      <button id="qx" class="x" aria-label="Aramayı temizle" hidden><i class="ti ti-x"></i></button>
+    </label>
     <div class="grid">
       <button class="alt" id="btnScan"><i class="ti ti-scan"></i>Belge tara</button>
       <button class="alt" id="btnMerge"><i class="ti ti-files"></i>PDF birleştir</button>
@@ -57,6 +66,7 @@
 <script src="js/pdf-editor.js"></script>
 <script src="js/word-editor.js"></script>
 <script src="js/excel-editor.js"></script>
+<script src="js/files.js"></script>
 <script src="js/ocr.js"></script>
 <script src="js/scan.js"></script>
 <script src="js/dwg-scene.js"></script>

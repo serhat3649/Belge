@@ -44,6 +44,11 @@ const Bridge = window.Android ? {
   },
   incoming: () => Android.takeIncoming(),
   print: (name) => Android.print(name),
+  files: true,
+  hasFileAccess: () => Android.hasFileAccess(),
+  requestFileAccess: () => Android.requestFileAccess(),
+  findFiles: (token, q) => Android.findFiles(token, q),
+  openPath: (path) => Android.openPath(path),
 } : {
   blobs: {}, n: 1,
   url(id) { return this.blobs[id]; },
@@ -66,6 +71,7 @@ const Bridge = window.Android ? {
   },
   incoming: () => '',
   print: () => window.print(),
+  files: false,
 };
 
 function toB64(u8) {
@@ -193,6 +199,7 @@ const App = {
     $('#btnMenu').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
     document.addEventListener('click', () => { $('#menu').hidden = true; });
     this.renderRecent();
+    Files.init();
     const inc = Bridge.incoming();
     if (inc) this.openDoc(JSON.parse(inc));
   },
@@ -336,12 +343,19 @@ const App = {
     $('#editor').hidden = true;
     $('#home').hidden = false;
     this.renderRecent();
+    Files.refresh();
     return true;
   },
+
+  /* Android'den: izin ekranından dönüldü ya da uygulama öne geldi. */
+  onResume() { if (!this.cur) Files.refresh(); },
+
+  onFiles(token, list) { Files.onFiles(token, list); },
 
   /* Android geri tuşu: true = işlendi, false = uygulamadan çık. */
   back() {
     if (!$('#modal').hidden) { this.modalDone(null); return true; }
+    if (!this.cur && Files.query) { Files.clear(); return true; }
     if (!this.cur) return false;
     this.close();
     return true;

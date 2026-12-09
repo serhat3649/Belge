@@ -1,14 +1,18 @@
 package com.kutlu.belge
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -26,6 +30,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
+import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity() {
 
@@ -117,6 +123,12 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    override fun onResume() {
+        super.onResume()
+        // İzin ekranından dönünce dosya listeleri yenilensin.
+        if (::web.isInitialized) js("window.App && App.onResume && App.onResume()")
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent, startup = false)
@@ -132,6 +144,51 @@ class MainActivity : ComponentActivity() {
         } ?: return
         val info = register(uri).toString()
         if (startup) incoming = info else js("App.openDoc($info)")
+    }
+
+    /* ---------- telefondaki belgeler ---------- */
+
+    private val docExts = setOf("pdf", "docx", "xlsx", "xlsm", "dwg", "dxf", "zip")
+    private val trLocale = Locale("tr")
+
+    private fun hasFileAccess(): Boolean =
+        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    /** Klasörü derinlik sınırıyla tarar; gizli klasörleri ve Android/data, obb'yi atlar. */
+    private fun walk(dir: File, depth: Int, out: MutableList<File>, limit: Int, match: (File) -> Boolean) {
+        if (depth < 0 || out.size >= limit) return
+        for (f in dir.listFiles() ?: return) {
+            if (out.size >= limit) return
+            if (f.name.startsWith(".")) continue
+            if (f.isDirectory) {
+                if (!f.absolutePath.endsWith("/Android/data") && !f.absolutePath.endsWith("/Android/obb")) walk(f, depth - 1, out, limit, match)
+            } else if (f.extension.lowercase() in docExts && match(f)) out.add(f)
+        }
+    }
+
+    /** İndirilenler + WhatsApp belgeleri (sorgu boşsa) ya da tüm depolamada ada göre arama. */
+    private fun findFiles(query: String): JSONArray {
+        val root = Environment.getExternalStorageDirectory()
+        val out = mutableListOf<File>()
+        if (query.isBlank()) {
+            val dirs = listOf(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                File(root, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents"),
+                File(root, "WhatsApp/Media/WhatsApp Documents"),
+                File(root, "Telegram/Telegram Documents"),
+            )
+            dirs.filter { it.isDirectory }.forEach { walk(it, 3, out, 500) { true } }
+        } else {
+            val q = query.lowercase(trLocale)
+            walk(root, 12, out, 300) { it.name.lowercase(trLocale).contains(q) }
+        }
+        val arr = JSONArray()
+        out.sortedByDescending { it.lastModified() }.take(200).forEach { f ->
+            arr.put(JSONObject().put("path", f.absolutePath).put("name", f.name).put("size", f.length())
+                .put("t", f.lastModified()).put("dir", f.parentFile?.name ?: ""))
+        }
+        return arr
     }
 
     private fun streamOf(intent: Intent): Uri? =
@@ -287,6 +344,28 @@ class MainActivity : ComponentActivity() {
             val attrs = PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build()
             pm.print(name, web.createPrintDocumentAdapter(name), attrs)
         }
+
+        @JavascriptInterface
+        fun hasFileAccess(): Boolean = this@MainActivity.hasFileAccess()
+
+        @JavascriptInterface
+        fun requestFileAccess() = runOnUiThread {
+            if (Build.VERSION.SDK_INT >= 30) {
+                startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+            } else requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), 1)
+        }
+
+        /** Arka planda arar; sonucu App.onFiles(token, liste) ile bildirir. */
+        @JavascriptInterface
+        fun findFiles(token: String, query: String) {
+            thread {
+                val arr = try { this@MainActivity.findFiles(query) } catch (e: Exception) { JSONArray() }
+                js("App.onFiles(${JSONObject.quote(token)}, $arr)")
+            }
+        }
+
+        @JavascriptInterface
+        fun openPath(path: String): String = register(Uri.fromFile(File(path))).toString()
 
         @JavascriptInterface
         fun toast(msg: String) = runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }

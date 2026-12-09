@@ -43,6 +43,7 @@
 .ti-label:before { content: "\ff38"; }
 .ti-layout:before { content: "\eadb"; }
 .ti-lighter:before { content: "\f794"; }
+.ti-lock-open:before { content: "\eae1"; }
 .ti-maximize:before { content: "\eaea"; }
 .ti-message-2:before { content: "\eaec"; }
 .ti-note:before { content: "\eb6d"; }
