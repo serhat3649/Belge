@@ -281,6 +281,8 @@ class Space {
       if (i) { g.line.lineTo(X, Y); len += Math.hypot(X - w[i * 2 - 2], Y - w[i * 2 - 1]); } else g.line.moveTo(X, Y);
       this.grow(X, Y);
       if (snapAll || i === 0 || i === pts.length - 1) this.snaps.push(X, Y);
+      // Düz parçaların orta noktası da yakalansın (yay/eğri örnek noktalarında değil)
+      if (i && (ctx.e.type === 'LINE' || (snapAll && pts.length <= 64))) this.snaps.push((X + w[i * 2 - 2]) / 2, (Y + w[i * 2 - 1]) / 2);
     });
     if (!isFinite(len)) return;
     this.objs.push({ type: ctx.e.type, layer: ctx.layer, color: ctx.color, block: ctx.block, len, pts: w, handle: ctx.e.handle });
@@ -453,6 +455,20 @@ class Space {
       if (d < bd) { bd = d; best = [this.snaps[k], this.snaps[k + 1]]; }
     }
     return best;
+  }
+
+  /* (x,y)'ye r içinde kalan tüm doğru parçaları: [{a, b}] (yakalama için) */
+  segsNear(x, y, r, visible) {
+    const out = [];
+    for (const id of new Set([...this.near(this.objGrid, x, y, r), ...this.wide])) {
+      const o = this.objs[id];
+      if (!visible(o.layer)) continue;
+      const p = o.pts;
+      for (let i = 2; i < p.length; i += 2) {
+        if (segDist(x, y, p[i - 2], p[i - 1], p[i], p[i + 1]) < r) out.push({ a: [p[i - 2], p[i - 1]], b: [p[i], p[i + 1]] });
+      }
+    }
+    return out;
   }
 
   /* (x,y)'ye r içinde en yakın nesne; visible(layer) false olan katmanlar atlanır. */
