@@ -1,4 +1,5 @@
-/* Belge tarama: kamera/galeri fotoğrafları → köşelerden düzleştir, döndür, belge modu →
+/* Belge tarama: kamera/galeri fotoğrafları → sayfa otomatik bulunur ve düzleştirilir (elle düzeltilebilir),
+   döndür, görünüm (renkli / siyah-beyaz / orijinal) →
    kaydederken seçilen biçim: PDF, aranabilir PDF, Word (yazı tanıma), JPG. */
 'use strict';
 
@@ -14,7 +15,7 @@ class ScanEditor {
   constructor() {
     this.mime = MIME.pdf;
     this.items = [];        // {bmp, rot, quad: [sol üst, sağ üst, sağ alt, sol alt]}
-    this.enhance = true;
+    this.look = 'color';     // color: renkli iyileştirme, bw: siyah-beyaz, raw: orijinal
     this.format = 'pdf';
     this.history = new History(
       () => this.items.map((it) => ({ it, rot: it.rot, quad: it.quad.map((q) => [...q]) })),
@@ -31,9 +32,13 @@ class ScanEditor {
   mount() {
     App.tool('camera', 'Kamera', () => this.add('camera'));
     App.tool('photo', 'Galeri', () => this.add('gallery'));
-    const b = App.tool('file-text', 'Belge modu', () => { this.enhance = !this.enhance; b.classList.toggle('on', this.enhance); this.render(); });
-    b.classList.add('on');
-    App.menuItem('PDF düzenleyicide aç', () => this.toPdfEditor());
+    const LOOKS = { color: 'Renkli', bw: 'Siyah-beyaz', raw: 'Orijinal' };
+    const b = App.tool('color-filter', LOOKS[this.look], () => {
+      this.look = { color: 'bw', bw: 'raw', raw: 'color' }[this.look];
+      b.querySelector('.lb').textContent = LOOKS[this.look];
+      this.render();
+    });
+    App.menuItem('PDF düzenleyicide aç', () => this.toPdfEditor(), 'file-type-pdf');
     this.list = el('div', { class: 'scan' });
     $('#view').append(this.list);
     this.render();
@@ -46,7 +51,7 @@ class ScanEditor {
     await App.busy(async () => {
       for (const f of files) {
         const bmp = await createImageBitmap(toCanvas(await loadBitmap(f), 2400));
-        this.items.push({ bmp, rot: 0, quad: fullQuad(bmp) });
+        this.items.push({ bmp, rot: 0, quad: detectQuad(bmp) });
       }
       this.saved = false;
       this.render();
@@ -98,7 +103,8 @@ class ScanEditor {
     g.translate(c.width / 2, c.height / 2);
     g.rotate(it.rot * Math.PI / 180);
     g.drawImage(flat, -w / 2, -h / 2);
-    if (this.enhance) enhanceDoc(c);
+    if (this.look === 'color') enhanceColor(c);
+    if (this.look === 'bw') enhanceDoc(c);
     return c;
   }
 
@@ -107,7 +113,10 @@ class ScanEditor {
     const full = () => fullQuad(it.bmp);
     let q = it.quad.map((p) => [...p]);
     const body = el('div', {}, el('label', { text: 'Dört köşeyi kâğıdın köşelerine sürükle' }), c,
-      el('div', { class: 'row' }, el('button', { text: 'Sıfırla', onclick: () => { q = full(); paint(); } })));
+      el('div', { class: 'row' },
+        el('button', { onclick: () => { q = detectQuad(it.bmp); paint(); } }, ic('scan'), el('span', { text: 'Otomatik bul' })),
+        el('button', { onclick: () => { q = full(); paint(); } }, ic('maximize'), el('span', { text: 'Tüm fotoğraf' }))));
+    let ci = -1;
     let k = 1;
     const paint = () => {
       const g = c.getContext('2d');
@@ -126,6 +135,7 @@ class ScanEditor {
       g.stroke();
       g.fillStyle = '#4a9eff';
       for (const [x, y] of q) { g.beginPath(); g.arc(x * k, y * k, 10, 0, 7); g.fill(); }
+      if (ci >= 0) loupe(g, it.bmp, q[ci], k, c.width);
     };
     setTimeout(() => {
       k = Math.min(c.clientWidth / it.bmp.width, (window.innerHeight * 0.6) / it.bmp.height);
@@ -134,7 +144,6 @@ class ScanEditor {
       c.style.width = c.width + 'px';
       c.style.height = c.height + 'px';
       paint();
-      let ci = -1;
       const pos = (e) => { const b = c.getBoundingClientRect(); return [(e.clientX - b.left) / k, (e.clientY - b.top) / k]; };
       c.onpointerdown = (e) => {
         const [x, y] = pos(e);
@@ -149,7 +158,7 @@ class ScanEditor {
         q[ci] = [Math.min(Math.max(0, x), it.bmp.width), Math.min(Math.max(0, y), it.bmp.height)];
         paint();
       };
-      c.onpointerup = () => { ci = -1; };
+      c.onpointerup = () => { ci = -1; paint(); };
     }, 0);
     if ((await App.modal(body, [{ text: 'Vazgeç', value: null }, { text: 'Tamam', value: 'ok', primary: true }])) !== 'ok') return;
     this.history.push();
@@ -209,7 +218,115 @@ class ScanEditor {
   destroy() { this.items.forEach((it) => it.bmp.close()); }
 }
 
-/* Belge modu: gri ton + seviye germe; kâğıt beyazlar, yazı koyulaşır. */
+/* Sürüklenen köşenin çevresini 3 kat büyütüp parmağın üstünde gösterir. */
+function loupe(g, bmp, [px, py], k, W) {
+  const R = 56;
+  const Z = 3;
+  const x = px * k;
+  const y = py * k;
+  const cx = Math.min(Math.max(R, x), W - R);
+  const cy = y - R - 40 < R ? y + R + 40 : y - R - 40;
+  const hs = R / (k * Z);   // fotoğraf pikselinde yarım genişlik
+  g.save();
+  g.beginPath();
+  g.arc(cx, cy, R, 0, 7);
+  g.clip();
+  g.fillStyle = '#000';
+  g.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+  g.drawImage(bmp, px - hs, py - hs, 2 * hs, 2 * hs, cx - R, cy - R, 2 * R, 2 * R);
+  g.strokeStyle = '#ff3b30';
+  g.lineWidth = 1.5;
+  g.beginPath();
+  g.moveTo(cx - 14, cy); g.lineTo(cx + 14, cy); g.moveTo(cx, cy - 14); g.lineTo(cx, cy + 14);
+  g.stroke();
+  g.restore();
+  g.strokeStyle = '#fff';
+  g.lineWidth = 3;
+  g.beginPath();
+  g.arc(cx, cy, R, 0, 7);
+  g.stroke();
+}
+
+/* Kâğıdı bulur: parlaklık eşiği (Otsu) → en büyük açık bölge → dört köşesi.
+   Bulunamazsa (kâğıt zeminle aynı tonda vb.) fotoğrafın tamamı. */
+function detectQuad(bmp) {
+  const c = toCanvas(bmp, 360);
+  const w = c.width;
+  const h = c.height;
+  const d = c.getContext('2d').getImageData(0, 0, w, h).data;
+  const lum = new Uint8Array(w * h);
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < w * h; i++) { lum[i] = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000; hist[lum[i]]++; }
+  // Otsu eşiği
+  let sum = 0;
+  for (let v = 0; v < 256; v++) sum += v * hist[v];
+  let sB = 0, wB = 0, best = 0, t = 128;
+  for (let v = 0; v < 256; v++) {
+    wB += hist[v];
+    if (!wB || wB === w * h) continue;
+    sB += v * hist[v];
+    const mB = sB / wB;
+    const mF = (sum - sB) / (w * h - wB);
+    const between = wB * (w * h - wB) * (mB - mF) ** 2;
+    if (between > best) { best = between; t = v; }
+  }
+  // En büyük açık bölge (4 komşuluk)
+  const seen = new Uint8Array(w * h);
+  let top = null;
+  for (let s0 = 0; s0 < w * h; s0++) {
+    if (seen[s0] || lum[s0] <= t) continue;
+    const stack = [s0];
+    const pix = [];
+    seen[s0] = 1;
+    while (stack.length) {
+      const i = stack.pop();
+      pix.push(i);
+      const x = i % w;
+      for (const j of [i - 1, i + 1, i - w, i + w]) {
+        if (j < 0 || j >= w * h || seen[j] || lum[j] <= t || (j === i - 1 && x === 0) || (j === i + 1 && x === w - 1)) continue;
+        seen[j] = 1;
+        stack.push(j);
+      }
+    }
+    if (!top || pix.length > top.length) top = pix;
+  }
+  const full = fullQuad(bmp);
+  if (!top || top.length < w * h * 0.15 || top.length > w * h * 0.97) return full;
+  // Köşeler: x+y ve x−y uç değerleri
+  let tl, tr, br, bl;
+  for (const i of top) {
+    const x = i % w;
+    const y = (i / w) | 0;
+    if (!tl || x + y < tl[0] + tl[1]) tl = [x, y];
+    if (!br || x + y > br[0] + br[1]) br = [x, y];
+    if (!tr || x - y > tr[0] - tr[1]) tr = [x, y];
+    if (!bl || x - y < bl[0] - bl[1]) bl = [x, y];
+  }
+  const s = bmp.width / w;
+  const q = [tl, tr, br, bl].map(([x, y]) => [x * s, y * s]);
+  return polyArea(q) > bmp.width * bmp.height * 0.12 ? q : full;
+}
+
+/* Renkli iyileştirme: renkler korunur, kâğıt beyazlar, yazı netleşir. */
+function enhanceColor(c) {
+  const g = c.getContext('2d');
+  const img = g.getImageData(0, 0, c.width, c.height);
+  const d = img.data;
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < d.length; i += 4) hist[(d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000 | 0]++;
+  const n = d.length / 4;
+  let lo = 0, hi = 255, acc = 0;
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc > n * 0.02) { lo = v; break; } }
+  acc = 0;
+  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc > n * 0.3) { hi = v; break; } }
+  const span = Math.max(1, hi - lo);
+  const lut = new Uint8ClampedArray(256);
+  for (let v = 0; v < 256; v++) lut[v] = ((v - lo) * 255) / span;
+  for (let i = 0; i < d.length; i += 4) { d[i] = lut[d[i]]; d[i + 1] = lut[d[i + 1]]; d[i + 2] = lut[d[i + 2]]; }
+  g.putImageData(img, 0, 0);
+}
+
+/* Siyah-beyaz: gri ton + seviye germe; kâğıt beyazlar, yazı koyulaşır. */
 function enhanceDoc(c) {
   const g = c.getContext('2d');
   const img = g.getImageData(0, 0, c.width, c.height);

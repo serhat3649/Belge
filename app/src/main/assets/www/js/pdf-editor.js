@@ -137,18 +137,15 @@ class PdfEditor {
     T('text-size', 'Yazı', 'text');
     T('pencil', 'Kalem', 'pen');
     App.tool('signature', 'İmza', () => this.chooseStamp(), 'mode');
-    T('files', 'Sayfalar', 'pages');
     T('eraser', 'Sil', 'erase');
-    App.sep();
-    App.tool('search', 'Ara', () => this.search());
-    App.tool('palette', 'Renk', () => this.pickColor());
-    App.tool('zoom-out', 'Küçült', () => this.setZoom(this.zoom / 1.25));
-    App.tool('zoom-in', 'Büyüt', () => this.setZoom(this.zoom * 1.25));
-    App.tool('plus', 'Ekle', () => this.addMore());
 
-    App.menuItem('Sayfa ayır', () => this.split());
-    App.menuItem('Küçült', () => this.compress());
-    App.menuItem('Yazı tanı (OCR)', () => this.ocr());
+    App.menuItem('Sayfaları düzenle (döndür, taşı, sil)', () => this.setModeButton('pages'), 'files');
+    App.menuItem('PDF ya da fotoğraf ekle', () => this.addMore(), 'plus');
+    App.menuItem('Ara', () => this.search(), 'search');
+    App.menuItem('Yazı ve kalem rengi', () => this.pickColor(), 'palette');
+    App.menuItem('Sayfa ayır', () => this.split(), 'scissors');
+    App.menuItem('Küçült', () => this.compress(), 'arrows-minimize');
+    App.menuItem('Yazı tanı (OCR)', () => this.ocr(), 'file-search');
 
     this.box = el('div', { class: 'pdf' });
     $('#view').append(this.box);
@@ -164,7 +161,8 @@ class PdfEditor {
 
   setMode(m) {
     this.mode = m;
-    if (m === 'erase') App.toast('Silmek istediğin yazıya, çizime ya da imzaya dokun');
+    if (m === 'erase') App.hint('pdfsil', 'Silmek istediğin yazıya, çizime ya da imzaya dokun');
+    if (m === 'pages') App.hint('pdfsayfa', 'Sayfanın sağ üstündeki düğmelerle döndür, taşı ya da sil. Bitince Gez\'e dokun.');
     $('#view').className = 'mode-' + m;
     this.layout();
   }
@@ -346,13 +344,14 @@ class PdfEditor {
       if (!r.startsWith('use:') && !Stamps.add(s)) App.toast('Kitaplığa sığmadı, yalnız bu belgede kullanılacak');
       this.stamp = s;
       this.setMode('sign');
-      App.toast('Koymak istediğin yere dokun (her dokunuş bir tane koyar)');
+      App.hint('pdfimza', 'Koymak istediğin yere dokun (her dokunuş bir tane koyar)');
       return;
     }
   }
 
+  /* Modu menüden ya da koddan değiştirirken alt çubukta doğru düğme seçili görünsün. */
   setModeButton(m) {
-    if (m === 'view') App.select('mode', this.btnView);
+    App.select('mode', m === 'view' ? this.btnView : null);
     this.setMode(m);
   }
 

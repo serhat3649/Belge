@@ -6,6 +6,7 @@ const Files = {
   showAll: false,
 
   init() {
+    this.bindPull();
     if (!Bridge.files) return;
     $('#searchBox').hidden = false;
     let timer = 0;
@@ -16,6 +17,44 @@ const Files = {
     });
     $('#qx').onclick = (e) => { e.preventDefault(); this.clear(); };
     this.refresh();
+  },
+
+  /* Listeyi aşağı çekip bırakınca yenile */
+  bindPull() {
+    const box = $('#lists');
+    const ind = el('div', { class: 'ptr' }, ic('refresh'));
+    box.parentElement.append(ind);
+    let y0 = null;
+    let d = 0;
+    const show = (v) => {
+      d = v;
+      ind.style.transform = `translateY(${d}px) rotate(${d * 4}deg)`;
+      ind.style.opacity = Math.min(1, d / 60);
+    };
+    box.addEventListener('touchstart', (e) => {
+      y0 = box.scrollTop <= 0 ? e.touches[0].clientY : null;
+      d = 0;
+      ind.style.transition = 'none';   // çekerken parmağı gecikmesiz izlesin
+    }, { passive: true });
+    box.addEventListener('touchmove', (e) => {
+      if (y0 === null) return;
+      const dy = e.touches[0].clientY - y0;
+      if (dy <= 0) { show(0); return; }
+      e.preventDefault();
+      show(Math.min(90, dy * 0.5));
+    }, { passive: false });
+    box.addEventListener('touchend', () => {
+      if (y0 === null) return;
+      y0 = null;
+      ind.style.transition = '';
+      if (d < 60) return show(0);
+      ind.classList.add('spin');
+      App.renderRecent();
+      this.refresh();
+      clearTimeout(this.spinT);
+      this.spinT = setTimeout(() => this.stopSpin(), 1500);   // izin yoksa ya da yanıt gelmezse
+    });
+    this.stopSpin = () => { ind.classList.remove('spin'); show(0); };
   },
 
   /* İzin yoksa izin kartı, varsa İndirilenler listesi */
@@ -53,7 +92,7 @@ const Files = {
   onFiles(token, res) {
     const list = res.files;
     this.note = res.note;
-    if (token === 'dl') return this.renderDownloads(list);
+    if (token === 'dl') { this.stopSpin(); return this.renderDownloads(list); }
     if (token !== 'q:' + this.query) return;   // eski aramanın sonucu
     const box = $('#results');
     box.innerHTML = '';

@@ -55,13 +55,12 @@ class ExcelEditor {
     onHold(this.btnFill, () => this.fillUi());
     this.showFillColor();
     App.tool('eraser', 'Sil', () => this.clearUi());
-    App.sep();
-    App.tool('row-insert-top', 'Satır ekle', () => this.shiftOp('r', 1));
-    App.tool('row-remove', 'Satır sil', () => this.shiftOp('r', -1));
-    App.tool('column-insert-left', 'Sütun ekle', () => this.shiftOp('c', 1));
-    App.tool('column-remove', 'Sütun sil', () => this.shiftOp('c', -1));
-    App.tool('arrows-sort', 'Sırala', () => this.sortUi());
-    App.menuItem('PDF olarak kaydet', () => this.print());
+    App.menuItem('Satır ekle', () => this.shiftOp('r', 1), 'row-insert-top');
+    App.menuItem('Satır sil', () => this.shiftOp('r', -1), 'row-remove');
+    App.menuItem('Sütun ekle', () => this.shiftOp('c', 1), 'column-insert-left');
+    App.menuItem('Sütun sil', () => this.shiftOp('c', -1), 'column-remove');
+    App.menuItem('Sırala', () => this.sortUi(), 'arrows-sort');
+    App.menuItem('PDF olarak kaydet', () => this.print(), 'file-type-pdf');
 
     const v = $('#view');
     this.refEl = el('div', { class: 'ref' });
@@ -329,7 +328,7 @@ class ExcelEditor {
     if (this.rng) return this.restyle({ fill: this.fillColor });
     this.painting = !this.painting;
     this.btnFill.classList.toggle('on', this.painting);
-    if (this.painting) App.toast('Boyamak istediğin hücrelere dokun. Rengi değiştirmek için Dolgu\'ya basılı tut.');
+    if (this.painting) App.hint('dolgu', 'Boyamak istediğin hücrelere dokun. Rengi değiştirmek için Dolgu\'ya basılı tut.');
   }
 
   /* Dolgu'ya basılı tutunca: renk seç, boyama modu açılır. */

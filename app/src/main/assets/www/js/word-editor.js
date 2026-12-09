@@ -33,13 +33,12 @@ class WordEditor {
     const fmt = (icon, label, cmd) => keep(App.tool(icon, label, () => { this.snap(); document.execCommand(cmd); this.dirty = true; }));
     fmt('bold', 'Kalın', 'bold');
     fmt('italic', 'İtalik', 'italic');
-    fmt('underline', 'Altı çizili', 'underline');
+    fmt('underline', 'Altçizgi', 'underline');
     keep(App.tool('eraser', 'Sil', () => this.erase()));
-    App.sep();
-    keep(App.tool('row-insert-bottom', 'Satır ekle', () => this.tableRow(1)));
-    keep(App.tool('row-remove', 'Satır sil', () => this.tableRow(-1)));
-    App.tool('replace', 'Bul/Değiştir', () => this.findReplace());
-    App.menuItem('PDF olarak kaydet', () => this.print());
+    App.menuItem('Tabloya satır ekle', () => this.tableRow(1), 'row-insert-bottom');
+    App.menuItem('Tablodan satır sil', () => this.tableRow(-1), 'row-remove');
+    App.menuItem('Bul / Değiştir', () => this.findReplace(), 'replace');
+    App.menuItem('PDF olarak kaydet', () => this.print(), 'file-type-pdf');
 
     this.box = el('div', { class: 'docx', contenteditable: 'true', spellcheck: 'false' });
     this.renderBlocks(this.body, this.box);

@@ -7,6 +7,7 @@
 .ti-arrow-left:before { content: "\ea19"; }
 .ti-arrow-up:before { content: "\ea25"; }
 .ti-arrow-up-right:before { content: "\ea24"; }
+.ti-arrows-minimize:before { content: "\ea29"; }
 .ti-arrows-sort:before { content: "\eb5a"; }
 .ti-blur:before { content: "\ef8c"; }
 .ti-bold:before { content: "\eb7b"; }
@@ -17,8 +18,10 @@
 .ti-checkbox:before { content: "\eba6"; }
 .ti-click:before { content: "\ebbc"; }
 .ti-cloud:before { content: "\ea76"; }
+.ti-color-filter:before { content: "\f5a8"; }
 .ti-column-insert-left:before { content: "\ee44"; }
 .ti-column-remove:before { content: "\faf4"; }
+.ti-contrast:before { content: "\ec4e"; }
 .ti-copy:before { content: "\ea7a"; }
 .ti-crop:before { content: "\ea85"; }
 .ti-device-floppy:before { content: "\eb62"; }
@@ -26,6 +29,7 @@
 .ti-eraser:before { content: "\eb8b"; }
 .ti-eye-off:before { content: "\ecf0"; }
 .ti-file:before { content: "\eaa4"; }
+.ti-file-plus:before { content: "\eaa0"; }
 .ti-file-search:before { content: "\ed5d"; }
 .ti-file-spreadsheet:before { content: "\f03e"; }
 .ti-file-text:before { content: "\eaa2"; }
@@ -35,6 +39,7 @@
 .ti-files:before { content: "\edef"; }
 .ti-folder-open:before { content: "\faf7"; }
 .ti-function:before { content: "\f225"; }
+.ti-git-compare:before { content: "\eab4"; }
 .ti-hand-move:before { content: "\ef50"; }
 .ti-highlight:before { content: "\ef3f"; }
 .ti-id:before { content: "\eac3"; }
@@ -56,7 +61,9 @@
 .ti-pick:before { content: "\fafc"; }
 .ti-pill:before { content: "\ec44"; }
 .ti-plus:before { content: "\eb0b"; }
+.ti-point:before { content: "\eb0c"; }
 .ti-pointer:before { content: "\f265"; }
+.ti-printer:before { content: "\eb0e"; }
 .ti-refresh:before { content: "\eb13"; }
 .ti-replace:before { content: "\ebc7"; }
 .ti-report-analytics:before { content: "\eecb"; }
@@ -66,8 +73,10 @@
 .ti-row-insert-bottom:before { content: "\eed0"; }
 .ti-row-insert-top:before { content: "\eed1"; }
 .ti-row-remove:before { content: "\fafe"; }
+.ti-ruler-2:before { content: "\eed2"; }
 .ti-ruler-measure:before { content: "\f291"; }
 .ti-scan:before { content: "\ebc8"; }
+.ti-scissors:before { content: "\eb1b"; }
 .ti-script:before { content: "\f2da"; }
 .ti-search:before { content: "\eb1c"; }
 .ti-select:before { content: "\ec9e"; }
@@ -86,5 +95,3 @@
 .ti-wheel:before { content: "\fc64"; }
 .ti-x:before { content: "\eb55"; }
 .ti-zip:before { content: "\f3b4"; }
-.ti-zoom-in:before { content: "\eb56"; }
-.ti-zoom-out:before { content: "\eb57"; }

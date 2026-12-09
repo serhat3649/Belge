@@ -173,7 +173,7 @@ class History {
 const Recent = {
   KEY: 'recent',
   list() { try { return JSON.parse(localStorage.getItem(this.KEY)) || []; } catch { return []; } },
-  store(l) { try { localStorage.setItem(this.KEY, JSON.stringify(l.slice(0, 15))); } catch { /* yer yoksa geç */ } },
+  store(l) { try { localStorage.setItem(this.KEY, JSON.stringify(l.slice(0, 5))); } catch { /* yer yoksa geç */ } },
   add(info) {
     if (!info || !info.uri) return;
     this.store([{ uri: info.uri, name: info.name, mime: info.mime, t: Date.now() }, ...this.list().filter((r) => r.uri !== info.uri)]);
@@ -190,13 +190,15 @@ const App = {
 
   init() {
     $('#btnOpen').onclick = () => this.pick('open', OPENABLE).then((f) => f[0] && this.openDoc(f[0]));
-    $('#btnNewDocx').onclick = () => this.newDoc('docx');
-    $('#btnNewXlsx').onclick = () => this.newDoc('xlsx');
+    $('#btnNew').onclick = async () => {
+      const k = await this.choose('Yeni belge', [{ icon: 'file-type-docx', text: 'Word', value: 'docx' }, { icon: 'file-spreadsheet', text: 'Excel', value: 'xlsx' }]);
+      if (k) this.newDoc(k);
+    };
     $('#btnScan').onclick = () => this.openWith('scan', null, { id: null, name: 'Tarama_' + new Date().toISOString().slice(0, 10) + '.pdf', mime: MIME.pdf });
-    $('#btnMerge').onclick = () => this.mergeStart();
     $('#btnBack').onclick = () => this.back();
     $('#btnSave').onclick = () => this.save(this.info.id ? 'overwrite' : 'new');
     $('#btnMenu').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
+    $('#btnMenu').addEventListener('mousedown', (e) => e.preventDefault());
     document.addEventListener('click', () => { $('#menu').hidden = true; });
     this.renderRecent();
     Files.init();
@@ -286,18 +288,12 @@ const App = {
       this.show(info);
       this.cur = await this.editors[kind].open(bytes, info);
       if (this.cur.history) this.historyTools();
+      // Menünün en altında (başparmağa en yakın) kaydetme seçenekleri
+      if (!this.cur.readOnly) this.menuItem('Farklı kaydet', () => this.save('new'), 'device-floppy');
+      this.menuItem('Paylaş', () => this.save('share'), 'share');
       Recent.add(info);
     });
     if (!this.cur) this.close();
-  },
-
-  async mergeStart() {
-    const files = await this.pick('merge', [MIME.pdf], true);
-    if (!files.length) return;
-    await this.openWith('pdf', () => this.load(files[0]), { id: null, name: 'birlesik.pdf', mime: MIME.pdf });
-    if (!this.cur) return;
-    await this.busy(async () => { for (const f of files.slice(1)) await this.cur.append(await this.load(f)); });
-    this.cur.dirty = true;
   },
 
   show(info) {
@@ -309,8 +305,6 @@ const App = {
     $('#view').innerHTML = '';
     $('#view').className = '';
     $('#menu').innerHTML = '';
-    this.menuItem('Farklı kaydet', () => this.save('new'));
-    this.menuItem('Paylaş', () => this.save('share'));
   },
 
   /* Verilen içeriği yazdırma/PDF ekranına gönderir. */
@@ -333,7 +327,21 @@ const App = {
     $('#tools').prepend(undo, redo, sep);
   },
 
-  menuItem(text, fn) { $('#menu').append(el('button', { text, onclick: fn })); },
+  /* Diğer menüsüne seçenek (simgeli). Basınca Word'deki yazı seçimi kaybolmasın. */
+  menuItem(text, fn, icon = 'point') {
+    const b = el('button', { onclick: fn, onmousedown: (e) => e.preventDefault() }, ic(icon), el('span', { text }));
+    $('#menu').append(b);
+    return b;
+  },
+
+  /* İpucu: her konu için yalnız ilk seferde gösterilir. */
+  hint(key, msg) {
+    try {
+      if (localStorage.getItem('ipucu:' + key)) return;
+      localStorage.setItem('ipucu:' + key, '1');
+    } catch { /* yer yoksa yine göster */ }
+    this.toast(msg);
+  },
 
   async close() {
     if (this.cur && this.cur.dirty && !(await this.confirm('Kaydedilmemiş değişiklikler var. Çıkılsın mı?'))) return false;

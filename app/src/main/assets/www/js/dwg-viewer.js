@@ -74,6 +74,7 @@ class DwgViewer {
         this.measures = st.m;
         this.notes = st.n;
         this.pts = st.p;
+        this.selM = null;
         this.saveMeasures();
         this.saveNotes();
       });
@@ -87,26 +88,23 @@ class DwgViewer {
     M('pointer', 'Seç', 'info');
     M('ruler-measure', 'Ölç', 'measure');
     M('shape', 'Alan', 'area');
-    App.tool('message-2', 'Not', () => this.noteUi(), 'mode');
     M('eraser', 'Sil', 'erase');
-    App.sep();
-    App.tool('maximize', 'Tümü', () => { this.fit(); this.draw(); });
-    App.tool('stack-2', 'Katman', () => this.layerUi());
-    App.tool('report-analytics', 'Metraj', () => this.metrajUi());
-    App.tool('search', 'Ara', () => this.searchUi());
-    App.tool('bookmark', 'Görünüm', () => this.viewsUi());
-    if (this.dwg.layouts.length) App.tool('layout', 'Pafta', () => this.layoutUi());
 
-    $('#menu').innerHTML = '';
-    App.menuItem('Paylaş', () => App.save('share'));
-    App.menuItem('Görünümü PDF yap', () => this.exportView());
-    App.menuItem('Ölçekli PDF (A4/A3)', () => this.scaledPdfUi());
-    App.menuItem('İki çizimi karşılaştır', () => this.compareUi());
-    App.menuItem('Zemin: koyu / açık', () => { this.dark = !this.dark; this.draw(); });
-    App.menuItem('Çizim birimi (mm / cm / m)', () => this.unitUi());
+    App.menuItem('Tümünü göster', () => { this.fit(); this.draw(); }, 'maximize');
+    App.menuItem('Not ekle (bulut, ok, yazı)', () => { App.select('mode', null); this.noteUi(); }, 'message-2');
+    App.menuItem('Katmanlar', () => this.layerUi(), 'stack-2');
+    App.menuItem('Metraj', () => this.metrajUi(), 'report-analytics');
+    App.menuItem('Yazı ara', () => this.searchUi(), 'search');
+    App.menuItem('Kayıtlı görünümler', () => this.viewsUi(), 'bookmark');
+    if (this.dwg.layouts.length) App.menuItem('Pafta (layout)', () => this.layoutUi(), 'layout');
+    App.menuItem('Görünümü PDF yap', () => this.exportView(), 'file-type-pdf');
+    App.menuItem('Ölçekli PDF (A4/A3)', () => this.scaledPdfUi(), 'printer');
+    App.menuItem('İki çizimi karşılaştır', () => this.compareUi(), 'git-compare');
+    App.menuItem('Zemin: koyu / açık', () => { this.dark = !this.dark; this.draw(); }, 'contrast');
+    App.menuItem('Çizim birimi (mm / cm / m)', () => this.unitUi(), 'ruler-2');
     App.menuItem('Tüm ölçüleri sil', async () => {
       if (await App.confirm('Bu çizimdeki tüm ölçüler silinsin mi?')) { this.history.push(); this.measures = []; this.saveMeasures(); }
-    });
+    }, 'trash');
     $('#btnSave').hidden = true;
 
     this.canvas = el('canvas', { class: 'cad' });
@@ -129,11 +127,12 @@ class DwgViewer {
   setMode(m) {
     this.closeCard(false);
     if (m !== 'pan' && m !== 'note' && this.space !== this.dwg.model) {
-      App.toast('Bu araç için önce "Model"e geç (Pafta düğmesi)');
+      App.toast('Bu araç için önce "Model"e geç (Diğer → Pafta)');
       return this.setModeButton('pan');
     }
     this.mode = m;
     this.pts = [];
+    this.selM = null;
     const hold = ' — tam yeri seçmek için basılı tut';
     const hint = {
       info: 'Bir çizgiye ya da bloğa dokun',
@@ -141,7 +140,7 @@ class DwgViewer {
       area: 'Köşelere sırayla dokun, bitirmek için ilk noktaya dokun' + hold,
       erase: 'Silmek istediğin ölçüye ya da nota dokun',
     }[m];
-    if (hint) App.toast(hint);
+    if (hint) App.hint('dwg-' + m, hint);
     this.draw();
   }
 
@@ -280,22 +279,36 @@ class DwgViewer {
     return this.space.snapNear(wx, wy, 22 / this.s) || [wx, wy];
   }
 
-  /* Ekrandaki (X,Y)'ye yakın ölçü/alan noktası → {set(p)} (sürükleyerek düzeltmek için) */
+  /* Sürüklenebilecek nokta: yalnız çizilmekte olan ölçünün ya da etiketine dokunularak seçilen ölçünün noktaları.
+     (Yan yana alanlarda ortak köşeye dokununca eski alan bozulmasın.) */
   vertexAt(X, Y) {
     const near = (p) => p && Math.hypot(...this.toScreen(...p).map((v, i) => v - [X, Y][i])) < 24;
     for (let i = this.pts.length - 1; i >= 0; i--) if (near(this.pts[i])) return { set: (p) => { this.pts[i] = p; } };
-    for (const m of this.measures) {
-      if (m.kind === 'len') { for (const k of ['a', 'b']) if (near(m[k])) return { set: (p) => { m[k] = p; } }; } else {
-        for (let i = 0; i < m.pts.length; i++) if (near(m.pts[i])) return { set: (p) => { m.pts[i] = p; } };
-      }
-    }
+    const m = this.selM;
+    if (m && m.kind === 'len') { for (const k of ['a', 'b']) if (near(m[k])) return { set: (p) => { m[k] = p; } }; }
+    if (m && m.kind === 'area') { for (let i = 0; i < m.pts.length; i++) if (near(m.pts[i])) return { set: (p) => { m.pts[i] = p; } }; }
     return null;
+  }
+
+  /* Ölçü etiketine dokunuldu mu? (etiket alanları çizimde kaydedilir) */
+  labelAt(X, Y) {
+    const hit = (this.labels || []).find((l) => X >= l.x0 && X <= l.x1 && Y >= l.y0 && Y <= l.y1);
+    return hit ? hit.m : null;
   }
 
   tap(X, Y) {
     if (this.mode === 'info') return this.info(X, Y);
     if (this.mode === 'note') return this.addTextNote(this.toWorld(X, Y));
     if (this.mode === 'erase') return this.erase(X, Y);
+    // Etikete dokunmak o ölçüyü düzeltmek için seçer; seçiliyken boş yere dokunmak seçimi kaldırır.
+    if (!this.pts.length) {
+      const m = this.labelAt(X, Y);
+      if (m || this.selM) {
+        this.selM = m && m !== this.selM ? m : null;
+        if (this.selM) App.hint('dwgsec', 'Noktaları sürükleyerek düzelt. Bitince boş bir yere dokun.');
+        return this.draw();
+      }
+    }
     const p = this.snapped(X, Y);
     this.history.push();
     if (this.mode === 'measure') {
@@ -478,7 +491,7 @@ class DwgViewer {
       if (this.space !== this.dwg.model) { App.toast('Notlar modelde eklenir'); this.space = this.dwg.model; this.fit(); }
       this.noteKind = r;
       this.mode = 'note';
-      App.toast(r === 'text' ? 'Yazının yerine dokun' : 'Parmağını sürükleyerek çiz; iki parmakla gezinebilirsin');
+      App.hint('dwgnot-' + r, r === 'text' ? 'Yazının yerine dokun' : 'Parmağını sürükleyerek çiz; iki parmakla gezinebilirsin');
     } else this.setModeButton('pan');
     this.draw();
   }
@@ -695,6 +708,7 @@ class DwgViewer {
       }
       g.stroke();
     }
+    this.labels = [];
     if (this.space === this.dwg.model) {
       g.lineWidth = 2;
       for (const ms of this.measures) {
@@ -705,9 +719,18 @@ class DwgViewer {
         q.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
         if (ms.kind === 'area') { g.closePath(); g.fill(); }
         g.stroke();
-        for (const [x, y] of q) { g.beginPath(); g.arc(x, y, 3, 0, 7); g.fillStyle = '#ffb300'; g.fill(); }
-        if (ms.kind === 'len') label(g, this.lenText(Math.hypot(ms.b[0] - ms.a[0], ms.b[1] - ms.a[1])), (q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2);
-        else label(g, this.areaText(ms.pts), q.reduce((s2, p) => s2 + p[0], 0) / q.length, q.reduce((s2, p) => s2 + p[1], 0) / q.length);
+        const sel = ms === this.selM;
+        for (const [x, y] of q) {
+          g.beginPath();
+          g.arc(x, y, sel ? 9 : 3, 0, 7);
+          g.fillStyle = '#ffb300';
+          g.fill();
+          if (sel) { g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.stroke(); }
+        }
+        const text = ms.kind === 'len' ? this.lenText(Math.hypot(ms.b[0] - ms.a[0], ms.b[1] - ms.a[1])) : this.areaText(ms.pts);
+        const [lx, ly] = ms.kind === 'len' ? [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2]
+          : [q.reduce((s2, p) => s2 + p[0], 0) / q.length, q.reduce((s2, p) => s2 + p[1], 0) / q.length];
+        this.labels.push({ m: ms, ...label(g, text, lx, ly, sel) });
       }
     }
     if (this.pts.length) {
@@ -872,15 +895,16 @@ function arrow(g, a, b) {
   g.stroke();
 }
 
-/* Okunaklı etiket: koyu kutu içinde beyaz yazı */
-function label(g, text, x, y) {
+/* Okunaklı etiket: koyu kutu içinde beyaz yazı (seçiliyse turuncu). Kutunun ekran alanını döndürür. */
+function label(g, text, x, y, selected) {
   g.font = 'bold 13px DejaVu, sans-serif';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   const w = g.measureText(text).width + 12;
-  g.fillStyle = '#000000cc';
+  g.fillStyle = selected ? '#ffb300' : '#000000cc';
   g.fillRect(x - w / 2, y - 11, w, 22);
-  g.fillStyle = '#ffffff';
+  g.fillStyle = selected ? '#000000' : '#ffffff';
   g.fillText(text, x, y);
   g.textAlign = 'left';
+  return { x0: x - w / 2 - 6, x1: x + w / 2 + 6, y0: y - 17, y1: y + 17 };
 }
