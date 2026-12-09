@@ -58,9 +58,12 @@ class DwgViewer {
     this.pts = [];              // ölçme/alan noktaları
     this.compare = null;        // karşılaştırılan ikinci çizimin modeli
     this.flash = null;          // aramada bulunan yazının konumu
-    this.unit = UNIT_NAME[dwg.unitCode] || 'birim';
     const id = info.uri || info.name;
-    this.keys = { notes: 'dwgnot:' + id, views: 'dwggor:' + id, measures: 'dwgolc:' + id };
+    this.keys = { notes: 'dwgnot:' + id, views: 'dwggor:' + id, measures: 'dwgolc:' + id, unit: 'dwgbirim:' + id };
+    // Çizim birimi: dosyadaki ya da kullanıcının bu dosya için seçtiği
+    const saved = DwgStore.get(this.keys.unit);
+    if (saved.length) [this.unit, dwg.unitMm] = saved;
+    else this.unit = UNIT_NAME[dwg.unitCode] || 'birim';
     this.notes = DwgStore.get(this.keys.notes);
     this.measures = DwgStore.get(this.keys.measures);   // {kind:'len', a, b} | {kind:'area', pts}
     this.loupe = null;          // basılı tutunca büyüteç (ekran konumu)
@@ -100,6 +103,7 @@ class DwgViewer {
     App.menuItem('Ölçekli PDF (A4/A3)', () => this.scaledPdfUi());
     App.menuItem('İki çizimi karşılaştır', () => this.compareUi());
     App.menuItem('Zemin: koyu / açık', () => { this.dark = !this.dark; this.draw(); });
+    App.menuItem('Çizim birimi (mm / cm / m)', () => this.unitUi());
     App.menuItem('Tüm ölçüleri sil', async () => {
       if (await App.confirm('Bu çizimdeki tüm ölçüler silinsin mi?')) { this.history.push(); this.measures = []; this.saveMeasures(); }
     });
@@ -184,8 +188,9 @@ class DwgViewer {
     let lastTap = 0;
     let drag = null;   // not modunda çizilen bulut/ok
     let hold = 0;      // basılı tutma zamanlayıcısı (büyüteç)
-    let vtx = null;    // parmağın altındaki ölçü noktası (hareket edince sürüklenir)
+    let vtx = null;    // parmağın altındaki ölçü noktası (parmak 12 px'ten fazla kayınca sürüklenir)
     let vtxMoving = false;
+    let down = null;   // parmağın ilk değdiği yer
     const pos = (e) => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     const state = () => {
       const a = [...pts.values()];
@@ -199,6 +204,7 @@ class DwgViewer {
       clearTimeout(hold);
       if (pts.size === 1) {
         moved = 0;
+        down = pos(e);
         vtx = ['measure', 'area'].includes(this.mode) ? this.vertexAt(...pos(e)) : null;
         vtxMoving = false;
         if (vtx) { this.loupe = pos(e); this.draw(); return; }
@@ -213,6 +219,8 @@ class DwgViewer {
       if (!pts.has(e.pointerId)) return;
       pts.set(e.pointerId, pos(e));
       if (vtx && pts.size === 1) {
+        // Dokunurken parmağın titremesi sürükleme sayılmasın.
+        if (!vtxMoving && Math.hypot(pos(e)[0] - down[0], pos(e)[1] - down[1]) < 12) { this.loupe = pos(e); this.schedule(); return; }
         if (!vtxMoving) { this.history.push(); vtxMoving = true; }
         vtx.set(this.snapped(...pos(e)));
         this.loupe = pos(e);
@@ -306,6 +314,20 @@ class DwgViewer {
       } else this.pts.push(p);
     }
     this.draw();
+  }
+
+  /* Dosyada birim yanlış ya da yoksa (ör. cm ile çizilmiş) kullanıcı seçer; bu dosya için hatırlanır. */
+  async unitUi() {
+    const r = await App.choose(`Bu çizimde 1 birim ne kadar? (şu an: ${this.unit})`, [
+      { text: '1 birim = 1 mm', value: ['mm', 1] },
+      { text: '1 birim = 1 cm', value: ['cm', 10] },
+      { text: '1 birim = 1 m', value: ['m', 1000] },
+    ]);
+    if (!r) return;
+    [this.unit, this.dwg.unitMm] = r;
+    DwgStore.set(this.keys.unit, r);
+    this.draw();
+    App.toast('Ölçüler ' + r[0] + ' olarak gösteriliyor');
   }
 
   saveMeasures() { DwgStore.set(this.keys.measures, this.measures); this.draw(); }
@@ -411,8 +433,8 @@ class DwgViewer {
       table(['Katman', 'Uzunluk (m)', 'Nesne'], L.map(([n, a]) => [n, fmtNum(a.m), String(a.n)])),
       el('h3', { text: 'Bloklar' }),
       B.length ? table(['Blok', 'Adet'], B.map(([n, c]) => [n, String(c)])) : el('p', { class: 'hint', text: 'Blok yok' }));
-    if (this.dwg.unitCode !== 4 && this.dwg.unitCode !== 5 && this.dwg.unitCode !== 6) {
-      body.prepend(el('p', { class: 'hint', text: 'Çizim birimi belirtilmemiş; 1 birim = 1 mm kabul edildi.' }));
+    if (this.unit === 'birim') {
+      body.prepend(el('p', { class: 'hint', text: 'Çizim birimi dosyada yok; 1 birim = 1 mm kabul edildi. Değiştirmek için: Diğer → Çizim birimi.' }));
     }
     if ((await App.modal(body, [{ text: 'Kapat', value: null }, { text: 'Excel\'e aktar', value: 'xls', primary: true }])) !== 'xls') return;
     const wb = XLSX.utils.book_new();

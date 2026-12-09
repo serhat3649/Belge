@@ -49,19 +49,28 @@ const Files = {
     this.search('');
   },
 
-  onFiles(token, list) {
+  /* Android'den sonuç: {files: [...], note: "boş kalırsa sebebi"} */
+  onFiles(token, res) {
+    const list = res.files;
+    this.note = res.note;
     if (token === 'dl') return this.renderDownloads(list);
     if (token !== 'q:' + this.query) return;   // eski aramanın sonucu
     const box = $('#results');
     box.innerHTML = '';
     box.append(el('h2', { text: list.length ? `${list.length}${list.length >= 200 ? '+' : ''} sonuç` : 'Bulunamadı' }));
+    if (!list.length) box.append(el('p', { class: 'hint', text: 'Taranan: ' + this.note }));
     list.forEach((f) => box.append(this.row(f)));
   },
 
   renderDownloads(list) {
     const box = $('#downloads');
     box.innerHTML = '';
-    if (!list.length) return;
+    if (!list.length) {
+      box.append(el('h2', { text: 'İndirilenler' }), el('div', { class: 'perm' },
+        el('p', { text: 'İndirilenler ve WhatsApp klasörlerinde PDF, Word, Excel, DWG ya da zip bulunamadı. (' + this.note + ')' }),
+        el('button', { onclick: () => { box.innerHTML = ''; this.refresh(); } }, ic('refresh'), el('span', { text: 'Yenile' }))));
+      return;
+    }
     const shown = this.showAll ? list : list.slice(0, 8);
     box.append(el('h2', { text: 'İndirilenler' }));
     shown.forEach((f) => box.append(this.row(f)));

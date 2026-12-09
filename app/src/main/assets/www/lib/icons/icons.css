@@ -57,6 +57,7 @@
 .ti-pill:before { content: "\ec44"; }
 .ti-plus:before { content: "\eb0b"; }
 .ti-pointer:before { content: "\f265"; }
+.ti-refresh:before { content: "\eb13"; }
 .ti-replace:before { content: "\ebc7"; }
 .ti-report-analytics:before { content: "\eecb"; }
 .ti-resize:before { content: "\eecf"; }

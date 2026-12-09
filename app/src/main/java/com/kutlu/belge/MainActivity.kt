@@ -167,28 +167,61 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** İndirilenler + WhatsApp belgeleri (sorgu boşsa) ya da tüm depolamada ada göre arama. */
-    private fun findFiles(query: String): JSONArray {
-        val root = Environment.getExternalStorageDirectory()
-        val out = mutableListOf<File>()
-        if (query.isBlank()) {
-            val dirs = listOf(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                File(root, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents"),
-                File(root, "WhatsApp/Media/WhatsApp Documents"),
-                File(root, "Telegram/Telegram Documents"),
-            )
-            dirs.filter { it.isDirectory }.forEach { walk(it, 3, out, 500) { true } }
-        } else {
-            val q = query.lowercase(trLocale)
-            walk(root, 12, out, 300) { it.name.lowercase(trLocale).contains(q) }
+    /** Android'in dosya dizininden (MediaStore) belgeler; downloads: yalnız İndirilenler/WhatsApp/Telegram. */
+    private fun mediaStoreFiles(query: String, downloads: Boolean, limit: Int): List<File> {
+        val name = MediaStore.MediaColumns.DISPLAY_NAME
+        @Suppress("DEPRECATION") val data = MediaStore.MediaColumns.DATA
+        val sel = StringBuilder("(" + docExts.joinToString(" OR ") { "$name LIKE ?" } + ")")
+        val args = docExts.map { "%.$it" }.toMutableList()
+        if (query.isNotBlank()) { sel.append(" AND $name LIKE ?"); args.add("%$query%") }
+        if (downloads) {
+            sel.append(" AND ($data LIKE ? OR $data LIKE ? OR $data LIKE ?)")
+            args += listOf("%/Download/%", "%WhatsApp Documents%", "%Telegram Documents%")
         }
+        val out = mutableListOf<File>()
+        contentResolver.query(MediaStore.Files.getContentUri("external"), arrayOf(data), sel.toString(), args.toTypedArray(),
+            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { c ->
+            while (c.moveToNext() && out.size < limit) c.getString(0)?.let { File(it) }?.takeIf { it.isFile }?.let { out.add(it) }
+        }
+        return out
+    }
+
+    /**
+     * Sorgu boşsa İndirilenler + WhatsApp/Telegram belgeleri, değilse tüm depolamada ada göre arama.
+     * İki kaynak birleştirilir: MediaStore (hızlı) ve klasör taraması (MediaStore'un kaçırdıkları).
+     * Sonuç: {files: [...], note: "boş kalırsa sebebi"}
+     */
+    private fun findFiles(query: String): JSONObject {
+        val root = Environment.getExternalStorageDirectory()
+        val found = LinkedHashMap<String, File>()
+        val notes = mutableListOf<String>()
+        try {
+            mediaStoreFiles(query, query.isBlank(), 500).forEach { found[it.absolutePath] = it }
+            notes += "dizin: ${found.size}"
+        } catch (e: Exception) { notes += "dizin hatası: ${e.message}" }
+        val walked = mutableListOf<File>()
+        try {
+            if (query.isBlank()) {
+                listOf(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    File(root, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents"),
+                    File(root, "WhatsApp/Media/WhatsApp Documents"),
+                    File(root, "Telegram/Telegram Documents"),
+                ).filter { it.isDirectory }.forEach { walk(it, 3, walked, 500) { true } }
+            } else {
+                val q = query.lowercase(trLocale)
+                walk(root, 12, walked, 300) { it.name.lowercase(trLocale).contains(q) }
+            }
+            notes += "klasör: ${walked.size}"
+        } catch (e: Exception) { notes += "klasör hatası: ${e.message}" }
+        walked.forEach { found[it.absolutePath] = it }
+
         val arr = JSONArray()
-        out.sortedByDescending { it.lastModified() }.take(200).forEach { f ->
+        found.values.sortedByDescending { it.lastModified() }.take(200).forEach { f ->
             arr.put(JSONObject().put("path", f.absolutePath).put("name", f.name).put("size", f.length())
                 .put("t", f.lastModified()).put("dir", f.parentFile?.name ?: ""))
         }
-        return arr
+        return JSONObject().put("files", arr).put("note", notes.joinToString(", "))
     }
 
     private fun streamOf(intent: Intent): Uri? =
@@ -359,8 +392,10 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun findFiles(token: String, query: String) {
             thread {
-                val arr = try { this@MainActivity.findFiles(query) } catch (e: Exception) { JSONArray() }
-                js("App.onFiles(${JSONObject.quote(token)}, $arr)")
+                val res = try { this@MainActivity.findFiles(query) } catch (e: Exception) {
+                    JSONObject().put("files", JSONArray()).put("note", "hata: ${e.message}")
+                }
+                js("App.onFiles(${JSONObject.quote(token)}, $res)")
             }
         }
 
