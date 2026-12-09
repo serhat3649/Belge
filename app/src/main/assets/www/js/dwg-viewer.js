@@ -69,20 +69,20 @@ class DwgViewer {
   /* ---------- arayüz ---------- */
 
   mount() {
-    const M = (t, m) => App.tool(t, () => this.setMode(m), 'mode');
-    M('✋ Gez', 'pan').classList.add('on');
-    M('👆 Seç', 'info');
-    M('📏 Ölç', 'measure');
-    M('⬠ Alan', 'area');
-    App.tool('✏ Not', () => this.noteUi(), 'mode');
-    M('🗑 Sil', 'erase');
+    const M = (icon, label, m) => App.tool(icon, label, () => this.setMode(m), 'mode');
+    M('hand-move', 'Gez', 'pan').classList.add('on');
+    M('pointer', 'Seç', 'info');
+    M('ruler-measure', 'Ölç', 'measure');
+    M('shape', 'Alan', 'area');
+    App.tool('message-2', 'Not', () => this.noteUi(), 'mode');
+    M('eraser', 'Sil', 'erase');
     App.sep();
-    App.tool('⤢ Tümü', () => { this.fit(); this.draw(); });
-    App.tool('🗂 Katman', () => this.layerUi());
-    App.tool('📊 Metraj', () => this.metrajUi());
-    App.tool('🔍 Ara', () => this.searchUi());
-    App.tool('📌 Görünüm', () => this.viewsUi());
-    if (this.dwg.layouts.length) App.tool('📄 Pafta', () => this.layoutUi());
+    App.tool('maximize', 'Tümü', () => { this.fit(); this.draw(); });
+    App.tool('stack-2', 'Katman', () => this.layerUi());
+    App.tool('report-analytics', 'Metraj', () => this.metrajUi());
+    App.tool('search', 'Ara', () => this.searchUi());
+    App.tool('bookmark', 'Görünüm', () => this.viewsUi());
+    if (this.dwg.layouts.length) App.tool('layout', 'Pafta', () => this.layoutUi());
 
     $('#menu').innerHTML = '';
     App.menuItem('Paylaş', () => App.save('share'));
@@ -114,7 +114,7 @@ class DwgViewer {
 
   setMode(m) {
     if (m !== 'pan' && m !== 'note' && this.space !== this.dwg.model) {
-      App.toast('Bu araç için önce "Model"e geç (📄 Pafta)');
+      App.toast('Bu araç için önce "Model"e geç (Pafta düğmesi)');
       return this.setModeButton('pan');
     }
     this.mode = m;
@@ -388,11 +388,11 @@ class DwgViewer {
 
   async noteUi() {
     const r = await App.choose('Revizyon notu (kırmızı)', [
-      { text: '☁ Bulut — parmağınla alan çiz', value: 'cloud' },
-      { text: '➚ Ok — parmağınla çiz', value: 'arrow' },
-      { text: 'A Yazı — yere dokun', value: 'text' },
-      { text: '↶ Son notu sil', value: 'undo' },
-      { text: '🗑 Tüm notları sil', value: 'clear' },
+      { icon: 'cloud', text: 'Bulut — parmağınla alan çiz', value: 'cloud' },
+      { icon: 'arrow-up-right', text: 'Ok — parmağınla çiz', value: 'arrow' },
+      { icon: 'text-size', text: 'Yazı — yere dokun', value: 'text' },
+      { icon: 'arrow-back-up', text: 'Son notu sil', value: 'undo' },
+      { icon: 'trash', text: 'Tüm notları sil', value: 'clear' },
     ]);
     if (r === 'undo') { this.notes.pop(); this.saveNotes(); }
     if (r === 'clear' && (await App.confirm('Bu çizimdeki tüm notlar silinsin mi?'))) { this.notes = []; this.saveNotes(); }
@@ -424,9 +424,9 @@ class DwgViewer {
   async viewsUi() {
     const list = DwgStore.get(this.keys.views);
     const r = await App.choose('Kayıtlı görünümler', [
-      ...list.map((v, i) => ({ text: '📌 ' + v.name, value: { go: i } })),
-      { text: '＋ Şu anki görünümü kaydet', value: { add: 1 } },
-      ...(list.length ? [{ text: '🗑 Bir görünümü sil', value: { del: 1 } }] : []),
+      ...list.map((v, i) => ({ icon: 'bookmark', text: v.name, value: { go: i } })),
+      { icon: 'plus', text: 'Şu anki görünümü kaydet', value: { add: 1 } },
+      ...(list.length ? [{ icon: 'trash', text: 'Bir görünümü sil', value: { del: 1 } }] : []),
     ]);
     if (!r) return;
     if (r.add) {

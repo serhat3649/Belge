@@ -30,18 +30,17 @@ class WordEditor {
 
     // Düğmeye basınca yazı alanındaki seçim kaybolmasın.
     const keep = (b) => { b.addEventListener('mousedown', (e) => e.preventDefault()); return b; };
-    const fmt = (t, cmd) => keep(App.tool(t, () => { document.execCommand(cmd); this.dirty = true; }));
-    fmt('↶', 'undo');
-    fmt('↷', 'redo');
-    fmt('𝐁', 'bold');
-    fmt('𝐼', 'italic');
-    fmt('U̲', 'underline');
-    keep(App.tool('🗑', () => this.erase()));
+    const fmt = (icon, label, cmd) => keep(App.tool(icon, label, () => { document.execCommand(cmd); this.dirty = true; }));
+    fmt('arrow-back-up', 'Geri al', 'undo');
+    fmt('arrow-forward-up', 'Yinele', 'redo');
+    fmt('bold', 'Kalın', 'bold');
+    fmt('italic', 'İtalik', 'italic');
+    fmt('underline', 'Altı çizili', 'underline');
+    keep(App.tool('eraser', 'Sil', () => this.erase()));
     App.sep();
-    keep(App.tool('⊞ Satır ekle', () => this.tableRow(1)));
-    keep(App.tool('⊟ Satır sil', () => this.tableRow(-1)));
-    App.sep();
-    App.tool('🔍 Bul / Değiştir', () => this.findReplace());
+    keep(App.tool('row-insert-bottom', 'Satır ekle', () => this.tableRow(1)));
+    keep(App.tool('row-remove', 'Satır sil', () => this.tableRow(-1)));
+    App.tool('replace', 'Bul/Değiştir', () => this.findReplace());
     App.menuItem('PDF olarak kaydet', () => this.print());
 
     this.box = el('div', { class: 'docx', contenteditable: 'true', spellcheck: 'false' });
@@ -175,7 +174,7 @@ class WordEditor {
       else plain = false;
     }
     if (!plain) {
-      const label = r.getElementsByTagNameNS(W, 'drawing').length || r.getElementsByTagNameNS(W, 'pict').length ? '🖼' : '◆';
+      const label = r.getElementsByTagNameNS(W, 'drawing').length || r.getElementsByTagNameNS(W, 'pict').length ? '[resim]' : '◆';
       return el('span', { class: 'raw', contenteditable: 'false', 'data-raw': this.ref(r), text: label });
     }
     const s = el('span', { 'data-r': this.ref(r) });

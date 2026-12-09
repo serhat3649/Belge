@@ -10,9 +10,12 @@ const MIME = {
   cad: ['image/vnd.dwg', 'image/x-dwg', 'application/acad', 'application/dwg', 'application/x-dwg', 'image/vnd.dxf', 'application/dxf', 'application/octet-stream'],
 };
 const OPENABLE = [MIME.pdf, MIME.docx, MIME.xlsx, MIME.xlsm, ...MIME.cad];
-const ICON = { pdf: '📕', docx: '📘', xlsx: '📗', dwg: '📐' };
+const ICON = { pdf: 'file-type-pdf', docx: 'file-type-docx', xlsx: 'file-spreadsheet', dwg: 'vector' };
 
 const $ = (s) => document.querySelector(s);
+
+/* Çizgi simge (Tabler): ic('trash') → <i class="ti ti-trash"> */
+const ic = (name) => el('i', { class: 'ti ti-' + name, 'aria-hidden': 'true' });
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -162,10 +165,10 @@ const App = {
     for (const r of list) {
       box.append(el('div', { class: 'recent' },
         el('button', { class: 'open', onclick: () => this.openRecent(r) },
-          el('span', { text: ICON[kindOf(r)] || '📄' }),
+          ic(ICON[kindOf(r)] || 'file'),
           el('span', { class: 'nm', text: r.name }),
           el('small', { text: new Date(r.t).toLocaleDateString('tr-TR') })),
-        el('button', { class: 'x', text: '×', onclick: () => { Recent.remove(r.uri); this.renderRecent(); } })));
+        el('button', { class: 'x', 'aria-label': 'Listeden kaldır', onclick: () => { Recent.remove(r.uri); this.renderRecent(); } }, ic('x'))));
     }
   },
 
@@ -345,19 +348,19 @@ const App = {
     return r === 'ok' && inp.value.trim() ? inp.value.trim() : null;
   },
 
-  /* Seçenek listesi göster; seçilenin value'su döner. */
+  /* Seçenek listesi göster; seçilenin value'su döner. options: [{icon?, text, value}] */
   choose(title, options) {
     const body = el('div', { class: 'choices' }, el('label', { text: title }));
-    for (const o of options) body.append(el('button', { text: o.text, onclick: () => this.modalDone(o.value) }));
+    for (const o of options) body.append(el('button', { onclick: () => this.modalDone(o.value) }, ...(o.icon ? [ic(o.icon)] : []), el('span', { text: o.text })));
     return this.modal(body, [{ text: 'Vazgeç', value: null }]);
   },
 
-  /* Araç çubuğu düğmesi; group verilirse aynı gruptan yalnız biri seçili olur. */
-  tool(text, onclick, group) {
-    const b = el('button', { text, onclick: () => {
+  /* Alt çubuk düğmesi: simge + kısa yazı. group verilirse aynı gruptan yalnız biri seçili olur. */
+  tool(icon, label, onclick, group) {
+    const b = el('button', { class: 'tb', onclick: () => {
       if (group) App.select(group, b);
       onclick(b);
-    } });
+    } }, el('span', { class: 'pill' }, ic(icon)), el('span', { class: 'lb', text: label }));
     if (group) b.dataset.g = group;
     $('#tools').append(b);
     return b;

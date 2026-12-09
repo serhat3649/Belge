@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Belge</title>
+<link rel="stylesheet" href="lib/icons/icons.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -13,26 +14,26 @@
   <div class="home-body">
     <div id="recent"></div>
     <div class="grid">
-      <button class="alt" id="btnScan">📷 Fotoğraftan PDF</button>
-      <button class="alt" id="btnMerge">📑 PDF birleştir</button>
-      <button class="alt" id="btnNewDocx">📘 Yeni Word</button>
-      <button class="alt" id="btnNewXlsx">📗 Yeni Excel</button>
+      <button class="alt" id="btnScan"><i class="ti ti-camera"></i>Fotoğraftan PDF</button>
+      <button class="alt" id="btnMerge"><i class="ti ti-files"></i>PDF birleştir</button>
+      <button class="alt" id="btnNewDocx"><i class="ti ti-file-type-docx"></i>Yeni Word</button>
+      <button class="alt" id="btnNewXlsx"><i class="ti ti-file-spreadsheet"></i>Yeni Excel</button>
     </div>
-    <button class="big" id="btnOpen">📂 Dosya aç</button>
+    <button class="big" id="btnOpen"><i class="ti ti-folder-open"></i>Dosya aç</button>
   </div>
 </section>
 
 <section id="editor" hidden>
   <header class="bar">
-    <button class="icon" id="btnBack" title="Geri">←</button>
+    <button class="icon" id="btnBack" aria-label="Geri"><i class="ti ti-arrow-left"></i></button>
     <div class="title" id="docName"></div>
   </header>
   <main id="view"></main>
   <div id="menu" class="menu" hidden></div>
   <footer class="bottom">
     <nav id="tools" class="tools"></nav>
-    <button class="more" id="btnMenu" title="Diğer">⋮</button>
-    <button class="save" id="btnSave" title="Kaydet">💾</button>
+    <button class="tb" id="btnMenu"><span class="pill"><i class="ti ti-dots"></i></span><span class="lb">Diğer</span></button>
+    <button class="tb save" id="btnSave"><span class="pill"><i class="ti ti-device-floppy"></i></span><span class="lb">Kaydet</span></button>
   </footer>
 </section>
 

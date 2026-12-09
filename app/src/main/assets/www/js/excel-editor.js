@@ -36,16 +36,15 @@ class ExcelEditor {
     await this.loadStyles();
     recalc(this.wb);
 
-    App.tool('𝐁', () => this.restyle({ bold: !this.isBold(this.selAddr()) }));
-    App.tool('🎨', () => this.fillUi());
-    App.tool('🗑', () => this.clearUi());
+    App.tool('bold', 'Kalın', () => this.restyle({ bold: !this.isBold(this.selAddr()) }));
+    App.tool('bucket-droplet', 'Dolgu', () => this.fillUi());
+    App.tool('eraser', 'Sil', () => this.clearUi());
     App.sep();
-    App.tool('＋Satır', () => this.shiftOp('r', 1));
-    App.tool('－Satır', () => this.shiftOp('r', -1));
-    App.tool('＋Sütun', () => this.shiftOp('c', 1));
-    App.tool('－Sütun', () => this.shiftOp('c', -1));
-    App.sep();
-    App.tool('⇅ Sırala', () => this.sortUi());
+    App.tool('row-insert-top', 'Satır ekle', () => this.shiftOp('r', 1));
+    App.tool('row-remove', 'Satır sil', () => this.shiftOp('r', -1));
+    App.tool('column-insert-left', 'Sütun ekle', () => this.shiftOp('c', 1));
+    App.tool('column-remove', 'Sütun sil', () => this.shiftOp('c', -1));
+    App.tool('arrows-sort', 'Sırala', () => this.sortUi());
     App.menuItem('PDF olarak kaydet', () => this.print());
 
     const v = $('#view');
@@ -53,7 +52,7 @@ class ExcelEditor {
     this.input = el('input', { placeholder: 'Hücre seç…', enterkeyhint: 'done' });
     this.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); this.commit(1); } });
     this.input.addEventListener('blur', () => this.commit(0));
-    v.append(el('div', { class: 'xl-bar' }, this.refEl, this.input, el('button', { text: '✓', onmousedown: (e) => e.preventDefault(), onclick: () => this.commit(1) })));
+    v.append(el('div', { class: 'xl-bar' }, this.refEl, this.input, el('button', { 'aria-label': 'Onayla', onmousedown: (e) => e.preventDefault(), onclick: () => this.commit(1) }, ic('check'))));
     this.wrap = el('div', { class: 'xl-wrap' });
     this.tabs = el('div', { class: 'xl-tabs' });
     v.append(this.wrap, this.tabs);

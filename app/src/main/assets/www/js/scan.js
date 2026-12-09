@@ -20,9 +20,9 @@ class ScanEditor {
   set dirty(v) { this.saved = !v; }
 
   mount() {
-    App.tool('📷 Kamera', () => this.add('camera'));
-    App.tool('🖼 Galeri', () => this.add('gallery'));
-    const b = App.tool('◐ Belge modu', () => { this.enhance = !this.enhance; b.classList.toggle('on', this.enhance); this.render(); });
+    App.tool('camera', 'Kamera', () => this.add('camera'));
+    App.tool('photo', 'Galeri', () => this.add('gallery'));
+    const b = App.tool('file-text', 'Belge modu', () => { this.enhance = !this.enhance; b.classList.toggle('on', this.enhance); this.render(); });
     b.classList.add('on');
     App.menuItem('PDF düzenleyicide aç', () => this.toPdfEditor());
     this.list = el('div', { class: 'scan' });
@@ -57,11 +57,11 @@ class ScanEditor {
       this.list.append(el('div', { class: 'scan-item' },
         el('span', { class: 'no', text: String(i + 1) }), c,
         el('div', { class: 'row' },
-          el('button', { text: '⟳', onclick: act(() => { it.rot = (it.rot + 90) % 360; }) }),
-          el('button', { text: '✂ Kırp/Düzelt', onclick: () => this.cropUi(it) }),
-          el('button', { text: '↑', onclick: act(() => i > 0 && this.items.splice(i - 1, 0, ...this.items.splice(i, 1))) }),
-          el('button', { text: '↓', onclick: act(() => i < this.items.length - 1 && this.items.splice(i + 1, 0, ...this.items.splice(i, 1))) }),
-          el('button', { text: '🗑', onclick: act(() => this.items.splice(i, 1)) }))));
+          el('button', { 'aria-label': 'Döndür', onclick: act(() => { it.rot = (it.rot + 90) % 360; }) }, ic('rotate-clockwise')),
+          el('button', { onclick: () => this.cropUi(it) }, ic('crop'), el('span', { text: 'Kırp/Düzelt' })),
+          el('button', { 'aria-label': 'Yukarı', onclick: act(() => i > 0 && this.items.splice(i - 1, 0, ...this.items.splice(i, 1))) }, ic('arrow-up')),
+          el('button', { 'aria-label': 'Aşağı', onclick: act(() => i < this.items.length - 1 && this.items.splice(i + 1, 0, ...this.items.splice(i, 1))) }, ic('arrow-down')),
+          el('button', { 'aria-label': 'Sil', onclick: act(() => this.items.splice(i, 1)) }, ic('trash')))));
     });
   }
 

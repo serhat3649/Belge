@@ -102,22 +102,21 @@ class PdfEditor {
   }
 
   mount() {
-    const T = (t, m) => App.tool(t, () => this.setMode(m), 'mode');
-    this.btnView = T('👁 Gez', 'view');
+    const T = (icon, label, m) => App.tool(icon, label, () => this.setMode(m), 'mode');
+    this.btnView = T('hand-move', 'Gez', 'view');
     this.btnView.classList.add('on');
-    T('✎ Yazı', 'text');
-    T('🖊 Kalem', 'pen');
-    this.btnSign = App.tool('✍ İmza/Kaşe', () => this.chooseStamp(), 'mode');
-    T('📄 Sayfalar', 'pages');
-    T('🗑 Sil', 'erase');
+    T('text-size', 'Yazı', 'text');
+    T('pencil', 'Kalem', 'pen');
+    App.tool('signature', 'İmza', () => this.chooseStamp(), 'mode');
+    T('files', 'Sayfalar', 'pages');
+    T('eraser', 'Sil', 'erase');
     App.sep();
-    App.tool('🔍', () => this.search());
-    App.tool('🎨', () => this.pickColor());
-    App.tool('↶', () => this.undo());
-    App.tool('−', () => this.setZoom(this.zoom / 1.25));
-    App.tool('+', () => this.setZoom(this.zoom * 1.25));
-    App.sep();
-    App.tool('➕ Ekle', () => this.addMore());
+    App.tool('arrow-back-up', 'Geri al', () => this.undo());
+    App.tool('search', 'Ara', () => this.search());
+    App.tool('palette', 'Renk', () => this.pickColor());
+    App.tool('zoom-out', 'Küçült', () => this.setZoom(this.zoom / 1.25));
+    App.tool('zoom-in', 'Büyüt', () => this.setZoom(this.zoom * 1.25));
+    App.tool('plus', 'Ekle', () => this.addMore());
 
     App.menuItem('Sayfa ayır', () => this.split());
     App.menuItem('Küçült', () => this.compress());
@@ -178,10 +177,10 @@ class PdfEditor {
   pageOps(p, i) {
     const act = (fn) => () => { fn(); this.dirty = true; this.layout(); };
     return el('div', { class: 'ops' },
-      el('button', { text: '⟳', onclick: act(() => { p.rot = (p.rot + 90) % 360; }) }),
-      el('button', { text: '↑', onclick: act(() => i > 0 && this.pages.splice(i - 1, 0, ...this.pages.splice(i, 1))) }),
-      el('button', { text: '↓', onclick: act(() => i < this.pages.length - 1 && this.pages.splice(i + 1, 0, ...this.pages.splice(i, 1))) }),
-      el('button', { text: p.deleted ? '↺' : '🗑', onclick: act(() => { p.deleted = !p.deleted; }) }));
+      el('button', { 'aria-label': 'Döndür', onclick: act(() => { p.rot = (p.rot + 90) % 360; }) }, ic('rotate-clockwise')),
+      el('button', { 'aria-label': 'Yukarı', onclick: act(() => i > 0 && this.pages.splice(i - 1, 0, ...this.pages.splice(i, 1))) }, ic('arrow-up')),
+      el('button', { 'aria-label': 'Aşağı', onclick: act(() => i < this.pages.length - 1 && this.pages.splice(i + 1, 0, ...this.pages.splice(i, 1))) }, ic('arrow-down')),
+      el('button', { 'aria-label': p.deleted ? 'Geri getir' : 'Sil', onclick: act(() => { p.deleted = !p.deleted; }) }, ic(p.deleted ? 'restore' : 'trash')));
   }
 
   async draw(p) {
@@ -302,12 +301,12 @@ class PdfEditor {
       const grid = el('div', { class: 'stamps' });
       list.forEach((s, i) => grid.append(el('div', { class: 'stamp' },
         el('img', { src: s.src, onclick: () => App.modalDone('use:' + i) }),
-        el('button', { class: 'x', text: '×', onclick: () => App.modalDone('del:' + i) }))));
+        el('button', { class: 'x', 'aria-label': 'Sil', onclick: () => App.modalDone('del:' + i) }, ic('x')))));
       const body = el('div', {}, el('label', { text: list.length ? 'Koymak istediğini seç' : 'Henüz kayıtlı imza ya da kaşe yok' }), grid);
       const r = await App.modal(body, [
         { text: 'Kapat', value: null },
-        { text: '🖼 Resimden', value: 'pick' },
-        { text: '✍ İmza çiz', value: 'draw', primary: true },
+        { text: 'Resimden', value: 'pick' },
+        { text: 'İmza çiz', value: 'draw', primary: true },
       ]);
       if (!r) return this.setModeButton('view');
       if (r.startsWith('del:')) { Stamps.remove(+r.slice(4)); continue; }
@@ -419,9 +418,9 @@ class PdfEditor {
 
   async addMore() {
     const r = await App.choose('Sona ekle', [
-      { text: '📑 PDF dosyası', value: 'pdf' },
-      { text: '🖼 Galeriden fotoğraf', value: 'gallery' },
-      { text: '📷 Kamerayla çek', value: 'camera' },
+      { icon: 'file-type-pdf', text: 'PDF dosyası', value: 'pdf' },
+      { icon: 'photo', text: 'Galeriden fotoğraf', value: 'gallery' },
+      { icon: 'camera', text: 'Kamerayla çek', value: 'camera' },
     ]);
     if (!r) return;
     const files = r === 'pdf' ? await App.pick('pdfadd', [MIME.pdf], true)
