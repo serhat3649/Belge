@@ -46,7 +46,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--vurgu); bor
 .tools { flex: 1; display: flex; gap: 0; overflow-x: auto; min-width: 0; scrollbar-width: none; }
 .tools::-webkit-scrollbar { display: none; }
 .bottom > .tb { flex: 0 0 auto; min-width: 50px; }
-.tb { flex: 1 1 0; flex-direction: column; gap: 3px; background: transparent; color: var(--ikincil); padding: 2px 1px; min-width: 34px; border-radius: 12px; }
+.tb { flex: 1 1 0; flex-direction: column; gap: 3px; background: transparent; color: var(--ikincil); padding: 2px 1px; min-width: 32px; border-radius: 12px; }
 .tb:active { background: transparent; }
 .tb .pill { display: flex; align-items: center; justify-content: center; width: 100%; max-width: 52px; height: 30px; border-radius: 16px; transition: background .15s; }
 .tb:active .pill { background: var(--acik); }

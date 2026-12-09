@@ -27,6 +27,7 @@
 .ti-crop:before { content: "\ea85"; }
 .ti-device-floppy:before { content: "\eb62"; }
 .ti-dots:before { content: "\ea95"; }
+.ti-edit:before { content: "\ea98"; }
 .ti-eraser:before { content: "\eb8b"; }
 .ti-eye-off:before { content: "\ecf0"; }
 .ti-file:before { content: "\eaa4"; }
@@ -90,6 +91,7 @@
 .ti-svg:before { content: "\f25a"; }
 .ti-table:before { content: "\eba1"; }
 .ti-text-size:before { content: "\f2b1"; }
+.ti-tool:before { content: "\eb40"; }
 .ti-trash:before { content: "\eb41"; }
 .ti-underline:before { content: "\eba2"; }
 .ti-vector:before { content: "\eca9"; }

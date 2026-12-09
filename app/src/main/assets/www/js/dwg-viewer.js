@@ -98,6 +98,7 @@ class DwgViewer {
     this.mtype = localStorage.getItem('dwgolcTur') || 'len';
     this.dtype = localStorage.getItem('dwgcizTur') || 'pline';
     this.dcol = localStorage.getItem('dwgcizRenk') || DRAW_COLORS[0];
+    this.etype = localStorage.getItem('dwgduzTur') || 'trim';
     this.loupe = null;          // basılı tutunca büyüteç (ekran konumu)
     this.history = new History(
       () => JSON.stringify({ m: this.measures, d: this.draws, p: this.pts }),
@@ -106,7 +107,7 @@ class DwgViewer {
         this.measures = st.m;
         this.draws = st.d;
         this.pts = st.p;
-        this.selM = this.selD = this.moving = this.angFirst = null;
+        this.selM = this.selD = this.moving = this.angFirst = this.eFirst = this.eOff = this.eBound = null;
         this.saveAll();
       });
   }
@@ -136,6 +137,8 @@ class DwgViewer {
     M('shape', 'Alan', 'area');
     this.btnDraw = M('pencil', 'Çiz', 'draw');
     onHold(this.btnDraw, () => this.drawPanel());
+    this.btnEdit = App.tool('tool', 'Düzen', () => this.editStart(), 'mode');
+    onHold(this.btnEdit, () => this.editPanel());
     M('eraser', 'Sil', 'erase');
 
     App.menuItem('Tümünü göster', () => { this.fit(); this.draw(); }, 'maximize');
@@ -192,8 +195,10 @@ class DwgViewer {
       area: 'Köşelere sırayla dokun, bitirmek için ilk noktaya dokun' + hold,
       draw: DRAW_HINT[this.dtype] + '. Çizim aracı için Çiz\'e basılı tut.',
       erase: 'Silmek istediğin ölçüye ya da çizime dokun',
+      edit: EDIT_HINT[this.etype] + '. Araç için Düzen\'e basılı tut.',
     }[m];
-    if (hint) App.hint(m === 'measure' ? 'dwgo-' + this.mtype : m === 'draw' ? 'dwgc-' + this.dtype : 'dwg-' + m, hint);
+    const key = { measure: 'dwgo-' + this.mtype, draw: 'dwgc-' + this.dtype, edit: 'dwgd-' + this.etype }[m] || 'dwg-' + m;
+    if (hint) App.hint(key, hint);
     this.draw();
   }
 
@@ -315,11 +320,11 @@ class DwgViewer {
         drag = this.dtype === 'cloud' ? { kind: 'cloud', a: w, b: w } : { kind: 'free', pts: [w] };
         return;
       }
-      if (['measure', 'area', 'info', 'erase', 'draw'].includes(this.mode)) {
+      if (['measure', 'area', 'info', 'erase', 'draw', 'edit'].includes(this.mode)) {
         const p0 = down;
         hold = setTimeout(() => {
           // Yarım kalmış ölçü/çizim yokken var olan bir noktaya basılı tutmak onu kaydırmak içindir.
-          const h = this.mode !== 'erase' && !this.pts.length && this.grabAt(...p0);
+          const h = !['erase', 'edit'].includes(this.mode) && !this.pts.length && this.grabAt(...p0);
           if (h) { vtx = h; grabbed = true; navigator.vibrate?.(15); }
           this.loupe = p0;
           this.draw();
@@ -534,6 +539,7 @@ class DwgViewer {
     if (this.mode === 'info') return this.info(X, Y);
     if (this.mode === 'erase') return this.erase(X, Y);
     if (this.mode === 'draw') return this.drawTap(X, Y);
+    if (this.mode === 'edit') return this.editTap(X, Y);
     // Etikete dokunmak o ölçüyü düzeltmek için seçer; seçiliyken boş yere dokunmak seçimi kaldırır.
     if (!this.pts.length && !this.angFirst) {
       const m = this.labelAt(X, Y);
@@ -638,7 +644,7 @@ class DwgViewer {
   finishPending() {
     if (this.mode === 'draw' && this.dtype === 'pline' && this.pts.length > 1) this.finishPline(false);
     this.pts = [];
-    this.angFirst = null;
+    this.angFirst = this.eFirst = this.eOff = this.eBound = null;
   }
 
   async addText(p) {
@@ -1209,6 +1215,7 @@ class DwgViewer {
       g.lineTo(...S(this.angFirst.b));
       g.stroke();
     }
+    this.drawEditMarks(g, S);
     this.drawPending(g, S);
     if (this.loupe) this.drawLoupe(g, dpr);
     if (this.flash) {
