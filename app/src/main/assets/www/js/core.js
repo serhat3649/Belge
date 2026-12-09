@@ -116,6 +116,15 @@ function segDist(px, py, ax, ay, bx, by) {
   return Math.hypot(px - ax - t * dx, py - ay - t * dy);
 }
 
+/* Düğmeye basılı tutunca fn çalışır (ardından gelen tıklama yutulur). */
+function onHold(button, fn, ms = 500) {
+  let t = 0;
+  let fired = false;
+  button.addEventListener('pointerdown', () => { fired = false; t = setTimeout(() => { fired = true; navigator.vibrate?.(15); fn(); }, ms); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => button.addEventListener(ev, () => clearTimeout(t)));
+  button.addEventListener('click', (e) => { if (fired) { e.stopImmediatePropagation(); fired = false; } }, true);
+}
+
 /* Nokta çokgenin içinde mi? (q: [[x,y]…]) */
 function inPoly(q, x, y) {
   let c = false;
@@ -123,6 +132,36 @@ function inPoly(q, x, y) {
     if ((q[i][1] > y) !== (q[j][1] > y) && x < ((q[j][0] - q[i][0]) * (y - q[i][1])) / (q[j][1] - q[i][1]) + q[i][0]) c = !c;
   }
   return c;
+}
+
+/* Geri al / ileri al: take() o anki durumu (hızlıca) kopyalar, apply(durum) geri yükler.
+   Her değişiklikten ÖNCE push() çağrılır. */
+class History {
+  constructor(take, apply, limit = 40) {
+    this.take = take;
+    this.apply = apply;
+    this.limit = limit;
+    this.back = [];
+    this.fwd = [];
+  }
+
+  push() {
+    this.back.push(this.take());
+    if (this.back.length > this.limit) this.back.shift();
+    this.fwd = [];
+  }
+
+  async undo() {
+    if (!this.back.length) return App.toast('Geri alınacak işlem yok');
+    this.fwd.push(this.take());
+    await this.apply(this.back.pop());
+  }
+
+  async redo() {
+    if (!this.fwd.length) return App.toast('İleri alınacak işlem yok');
+    this.back.push(this.take());
+    await this.apply(this.fwd.pop());
+  }
 }
 
 const Recent = {
@@ -239,6 +278,7 @@ const App = {
       const bytes = getBytes ? await getBytes() : null;
       this.show(info);
       this.cur = await this.editors[kind].open(bytes, info);
+      if (this.cur.history) this.historyTools();
       Recent.add(info);
     });
     if (!this.cur) this.close();
@@ -272,6 +312,18 @@ const App = {
     $('#print').append(node);
     $('#pageStyle').textContent = `@page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: 12mm; }`;
     setTimeout(() => Bridge.print(baseName(this.info.name)), 100);
+  },
+
+  /* Her düzenleyicide alt çubuğun başına Geri / İleri */
+  historyTools() {
+    const h = () => this.cur.history;
+    const run = (fn) => this.busy(async () => { await fn(); if (!this.cur.readOnly) this.cur.dirty = true; });
+    const undo = this.tool('arrow-back-up', 'Geri', () => run(() => h().undo()));
+    const redo = this.tool('arrow-forward-up', 'İleri', () => run(() => h().redo()));
+    // Word'de düğmeye basınca yazı seçimi kaybolmasın
+    [undo, redo].forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
+    const sep = el('span', { class: 'sep' });
+    $('#tools').prepend(undo, redo, sep);
   },
 
   menuItem(text, fn) { $('#menu').append(el('button', { text, onclick: fn })); },

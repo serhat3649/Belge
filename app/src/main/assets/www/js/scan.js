@@ -16,6 +16,13 @@ class ScanEditor {
     this.items = [];        // {bmp, rot, quad: [sol üst, sağ üst, sağ alt, sol alt]}
     this.enhance = true;
     this.format = 'pdf';
+    this.history = new History(
+      () => this.items.map((it) => ({ it, rot: it.rot, quad: it.quad.map((q) => [...q]) })),
+      (snap) => {
+        this.items = snap.map(({ it, rot, quad }) => Object.assign(it, { rot, quad }));
+        this.saved = false;
+        this.render();
+      });
   }
 
   get dirty() { return this.items.length > 0 && !this.saved; }
@@ -35,6 +42,7 @@ class ScanEditor {
   async add(src) {
     const files = src === 'camera' ? await App.camera('scan') : await App.pick('scan', MIME.images, true);
     if (!files.length) return;
+    this.history.push();
     await App.busy(async () => {
       for (const f of files) {
         const bmp = await createImageBitmap(toCanvas(await loadBitmap(f), 2400));
@@ -53,7 +61,7 @@ class ScanEditor {
       return;
     }
     this.items.forEach((it, i) => {
-      const act = (fn) => () => { fn(); this.saved = false; this.render(); };
+      const act = (fn) => () => { this.history.push(); fn(); this.saved = false; this.render(); };
       const c = this.process(it, 900);
       c.className = 'shot';
       this.list.append(el('div', { class: 'scan-item' },
@@ -144,6 +152,7 @@ class ScanEditor {
       c.onpointerup = () => { ci = -1; };
     }, 0);
     if ((await App.modal(body, [{ text: 'Vazgeç', value: null }, { text: 'Tamam', value: 'ok', primary: true }])) !== 'ok') return;
+    this.history.push();
     it.quad = q;
     this.saved = false;
     this.render();

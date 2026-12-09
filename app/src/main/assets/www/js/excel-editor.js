@@ -36,8 +36,24 @@ class ExcelEditor {
     await this.loadStyles();
     recalc(this.wb);
 
+    // Geri/ileri: zip girişleri (her değişiklikte yenisi oluşur, eskisi kopyada kalır) + bekleyen hücre değerleri
+    this.history = new History(
+      () => ({ files: { ...this.zip.files }, edits: JSON.parse(JSON.stringify(this.edits)) }),
+      async (snap) => {
+        this.zip.files = { ...snap.files };
+        this.edits = snap.edits;
+        this.xmlCache = {};
+        this.styleCache = {};
+        await this.loadStyles();
+        await this.reload();
+      });
+
+    App.tool('sum', 'Topla', () => this.autoSum());
     App.tool('bold', 'Kalın', () => this.restyle({ bold: !this.isBold(this.selAddr()) }));
-    App.tool('bucket-droplet', 'Dolgu', () => this.fillUi());
+    this.fillColor = FILLS[1][1];
+    this.btnFill = App.tool('bucket-droplet', 'Dolgu', () => this.fillTap());
+    onHold(this.btnFill, () => this.fillUi());
+    this.showFillColor();
     App.tool('eraser', 'Sil', () => this.clearUi());
     App.sep();
     App.tool('row-insert-top', 'Satır ekle', () => this.shiftOp('r', 1));
@@ -114,6 +130,7 @@ class ExcelEditor {
     this.table.addEventListener('click', (e) => {
       const td = e.target.closest('td');
       if (this.skipClick) { this.skipClick = false; return; }
+      if (td && this.painting) return this.restyle({ fill: this.fillColor }, [td.dataset.a]);
       if (td) this.select(td);
     });
     this.bindRangeSelect();
@@ -239,10 +256,7 @@ class ExcelEditor {
     const old = this.ws[addr];
     const val = parseInput(text, old);
     (this.edits[this.path] ||= {})[addr] = { val, old };
-    if (val.kind === 'empty') delete this.ws[addr];
-    else this.ws[addr] = val.kind === 'formula' ? { t: 'n', f: val.f, z: old?.z }
-      : val.kind === 'num' ? { t: 'n', v: val.n, z: old?.z, w: old?.z ? XLSX.SSF.format(old.z, val.n) : String(val.n) }
-      : { t: 's', v: val.s, w: val.s };
+    putCell(this.ws, addr, val, old);
     this.dirty = true;
   }
 
@@ -259,6 +273,7 @@ class ExcelEditor {
     if (!td) return;
     const text = this.input.value;
     if (!this.rng && text !== this.orig) {
+      this.history.push();
       this.setValue(td.dataset.a, text);
       this.refresh();
       this.orig = text;
@@ -309,14 +324,63 @@ class ExcelEditor {
     return !!xf && !!this.fonts[+xf.getAttribute('fontId') || 0] && flagOn(this.fonts[+xf.getAttribute('fontId') || 0], 'b');
   }
 
+  /* Dolgu: aralık seçiliyse onu boyar; değilse boyama modunu açar/kapatır (her dokunulan hücre boyanır). */
+  fillTap() {
+    if (this.rng) return this.restyle({ fill: this.fillColor });
+    this.painting = !this.painting;
+    this.btnFill.classList.toggle('on', this.painting);
+    if (this.painting) App.toast('Boyamak istediğin hücrelere dokun. Rengi değiştirmek için Dolgu\'ya basılı tut.');
+  }
+
+  /* Dolgu'ya basılı tutunca: renk seç, boyama modu açılır. */
   async fillUi() {
-    if (!this.sel) return App.toast('Önce bir hücre seç');
     const row = el('div', { class: 'row' });
     FILLS.forEach(([name, rgb]) => row.append(el('button', {
-      class: 'swatch', title: name, style: 'background:' + (rgb ? '#' + rgb.slice(2) : '#fff'), onclick: () => App.modalDone({ rgb }),
+      class: 'swatch' + (rgb === this.fillColor ? ' on' : ''), 'aria-label': name, style: 'background:' + (rgb ? '#' + rgb.slice(2) : '#fff'), onclick: () => App.modalDone({ rgb }),
     })));
-    const r = await App.modal(el('div', {}, el('label', { text: 'Hücre dolgu rengi' }), row), [{ text: 'Kapat', value: null }]);
-    if (r) this.restyle({ fill: r.rgb });
+    const r = await App.modal(el('div', {}, el('label', { text: 'Dolgu rengi (beyaz = dolguyu kaldır)' }), row), [{ text: 'Kapat', value: null }]);
+    if (!r) return;
+    this.fillColor = r.rgb;
+    this.showFillColor();
+    if (this.rng) return this.restyle({ fill: this.fillColor });
+    this.painting = true;
+    this.btnFill.classList.add('on');
+    App.toast('Boyamak istediğin hücrelere dokun');
+  }
+
+  showFillColor() {
+    this.btnFill.querySelector('.pill').style.boxShadow = `inset 0 -4px 0 ${this.fillColor ? '#' + this.fillColor.slice(2) : '#ccc'}`;
+  }
+
+  /* Otomatik toplam: aralık seçiliyse her sütunun altına, tek hücrede üstündeki (yoksa solundaki) sayıların toplamı. */
+  autoSum() {
+    if (!this.sel) return App.toast('Önce bir hücre ya da aralık seç');
+    const E = XLSX.utils.encode_cell;
+    const num = (r, c) => { const x = this.ws[E({ r, c })]; return x && x.t === 'n' && typeof x.v === 'number'; };
+    const targets = [];
+    if (this.rng) {
+      const { s: a, e: b } = this.rng;
+      for (let c = a.c; c <= b.c; c++) {
+        const t = E({ r: b.r + 1, c });
+        if (!this.ws[t] || this.ws[t].v === undefined || this.ws[t].v === '') targets.push([t, `SUM(${E({ r: a.r, c })}:${E({ r: b.r, c })})`]);
+      }
+    } else {
+      const { r, c } = XLSX.utils.decode_cell(this.sel.dataset.a);
+      let k = r - 1;
+      while (k >= 0 && num(k, c)) k--;
+      if (k < r - 1) targets.push([this.sel.dataset.a, `SUM(${E({ r: k + 1, c })}:${E({ r: r - 1, c })})`]);
+      else {
+        k = c - 1;
+        while (k >= 0 && num(r, k)) k--;
+        if (k < c - 1) targets.push([this.sel.dataset.a, `SUM(${E({ r, c: k + 1 })}:${E({ r, c: c - 1 })})`]);
+      }
+    }
+    if (!targets.length) return App.toast('Toplanacak sayı bulunamadı');
+    this.history.push();
+    for (const [addr, f] of targets) this.setValue(addr, '=' + f);
+    this.refresh();
+    if (!this.rng) { this.input.value = editText(this.ws[this.sel.dataset.a]); this.orig = this.input.value; }
+    App.toast(targets.length > 1 ? `${targets.length} sütuna toplam eklendi` : `=${targets[0][1]}`);
   }
 
   /* Seçili hücrenin içeriğini ve/veya biçimini siler. */
@@ -329,6 +393,7 @@ class ExcelEditor {
     ]);
     if (!r) return;
     if (r !== 'format') {
+      this.history.push();
       for (const a of this.selAddrs()) if (this.ws[a]) this.setValue(a, '');
       this.refresh();
       if (!this.rng) { this.input.value = ''; this.orig = ''; }
@@ -337,11 +402,11 @@ class ExcelEditor {
   }
 
   /* Seçili hücrenin stilini kopyalayıp değiştirir (kalın aç/kapa, dolgu ya da sıfırlama). */
-  async restyle(change) {
-    const addrs = this.selAddrs();
+  async restyle(change, addrs = this.selAddrs()) {
     if (!addrs.length) return App.toast('Önce bir hücre seç');
     if (addrs.length > 5000) return App.toast('En fazla 5000 hücre seçilebilir');
     if (!this.section('cellXfs')) return App.toast('Bu dosyada biçim bilgisi yok');
+    this.history.push();
     const doc = await this.sheetDoc(this.path);
     let stylesChanged = false;
     for (const addr of addrs) {
@@ -357,7 +422,8 @@ class ExcelEditor {
     this.zip.file(this.path, serialize(doc));
     this.changed = true;
     this.dirty = true;
-    this.table.querySelectorAll('td.sel, td.rng').forEach((td) => this.paint(td));
+    const set = new Set(addrs);
+    this.table.querySelectorAll('td').forEach((td) => set.has(td.dataset.a) && this.paint(td));
   }
 
   /* s stilinin kopyasını değişiklikle (kalın / dolgu) ekler; yeni indeksi döndürür. */
@@ -421,6 +487,11 @@ class ExcelEditor {
     const top = this.wrap.scrollTop;
     const left = this.wrap.scrollLeft;
     this.wb = XLSX.read(await this.zip.generateAsync({ type: 'uint8array' }), { type: 'array', cellFormula: true, cellNF: true, sheetStubs: true });
+    // Henüz XML'e yazılmamış hücre değişiklikleri (geri alma sonrası) ekrana da uygulansın.
+    for (const [path, cells] of Object.entries(this.edits)) {
+      const ws = this.wb.Sheets[this.wb.SheetNames[this.paths.indexOf(path)]];
+      for (const [addr, { val, old }] of Object.entries(cells)) putCell(ws, addr, val, old);
+    }
     recalc(this.wb);
     await this.showSheet(this.si);
     this.wrap.scrollTop = top;
@@ -440,6 +511,7 @@ class ExcelEditor {
     const last = axis === 'r' ? `${at + n - 1}` : XLSX.utils.encode_col(c + n - 1);
     const label = axis === 'r' ? (n > 1 ? `${at}–${last}. satırlar` : `${at}. satır`) : (n > 1 ? `${XLSX.utils.encode_col(c)}–${last} sütunları` : `${XLSX.utils.encode_col(c)} sütunu`);
     if (dir < 0 && !(await App.confirm(`${label} silinsin mi?`))) return;
+    this.history.push();
     await App.busy(async () => {
       await this.flush();
       for (let k = 0; k < n; k++) await this.shiftOnce(axis, at, dir);
@@ -491,6 +563,7 @@ class ExcelEditor {
     while (r1 <= used.e.r && filled(r1 + 1)) r1++;
     const merges = (this.ws['!merges'] || []).some((m) => m.e.r + 1 >= r0 && m.s.r + 1 <= r1);
     if (merges) return App.toast('Sıralanacak bölümde birleştirilmiş hücre var; önce birleştirmeyi kaldır');
+    this.history.push();
     await App.busy(async () => {
       await this.flush();
       const doc = await this.sheetDoc(this.path);
@@ -547,6 +620,14 @@ class ExcelEditor {
       this.zip.file(relPath, serialize(rels));
     }
   }
+}
+
+/* Ayrıştırılmış değeri SheetJS hücresi olarak sayfaya koyar (ekranda gösterim için). */
+function putCell(ws, addr, val, old) {
+  if (val.kind === 'empty') delete ws[addr];
+  else ws[addr] = val.kind === 'formula' ? { t: 'n', f: val.f, z: old?.z }
+    : val.kind === 'num' ? { t: 'n', v: val.n, z: old?.z, w: old?.z ? XLSX.SSF.format(old.z, val.n) : String(val.n) }
+    : { t: 's', v: val.s, w: val.s };
 }
 
 /* Ekranda gösterilecek metin (sayılarda Türkçe ayraç: ondalık virgül, binlik nokta). */

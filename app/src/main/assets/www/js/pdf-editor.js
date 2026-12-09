@@ -107,7 +107,14 @@ class PdfEditor {
     this.color = COLORS[0];
     this.size = 12;
     this.stamp = null;      // yerleştirilecek imza/kaşe {src, ratio, w}
-    this.history = [];      // geri al için: {list, item, p, at?} (at varsa silinmişti, geri konur)
+    // Geri/ileri: sayfa sırası, döndürme, silme ve notların kopyası
+    this.history = new History(
+      () => this.pages.map((p) => ({ p, rot: p.rot, deleted: p.deleted, texts: p.texts.map((t) => ({ ...t })),
+        strokes: p.strokes.map((k) => ({ ...k, pts: k.pts.slice() })), images: p.images.map((i) => ({ ...i })) })),
+      (snap) => {
+        this.pages = snap.map(({ p, ...st }) => Object.assign(p, st));
+        this.layout();
+      });
   }
 
   async append(bytes) {
@@ -133,7 +140,6 @@ class PdfEditor {
     T('files', 'Sayfalar', 'pages');
     T('eraser', 'Sil', 'erase');
     App.sep();
-    App.tool('arrow-back-up', 'Geri al', () => this.undo());
     App.tool('search', 'Ara', () => this.search());
     App.tool('palette', 'Renk', () => this.pickColor());
     App.tool('zoom-out', 'Küçült', () => this.setZoom(this.zoom / 1.25));
@@ -198,7 +204,7 @@ class PdfEditor {
   }
 
   pageOps(p, i) {
-    const act = (fn) => () => { fn(); this.dirty = true; this.layout(); };
+    const act = (fn) => () => { this.history.push(); fn(); this.dirty = true; this.layout(); };
     return el('div', { class: 'ops' },
       el('button', { 'aria-label': 'Döndür', onclick: act(() => { p.rot = (p.rot + 90) % 360; }) }, ic('rotate-clockwise')),
       el('button', { 'aria-label': 'Yukarı', onclick: act(() => i > 0 && this.pages.splice(i - 1, 0, ...this.pages.splice(i, 1))) }, ic('arrow-up')),
@@ -281,8 +287,8 @@ class PdfEditor {
       if (this.mode !== 'pen' || p.deleted || !e.isPrimary) return;
       layer.setPointerCapture(e.pointerId);
       cur = { pts: [], w: 2, color: this.color };
+      this.history.push();
       p.strokes.push(cur);
-      this.history.push({ list: p.strokes, item: cur, p });
       add(e);
     });
     layer.addEventListener('pointermove', (e) => cur && e.isPrimary && add(e));
@@ -306,11 +312,13 @@ class PdfEditor {
     if (!isNew) btns.unshift({ text: 'Sil', value: 'del' });
     const r = await App.modal(body, btns);
     if (r === 'del') {
+      this.history.push();
       p.texts.splice(p.texts.indexOf(t), 1);
     } else if (r === 'ok' && ta.value.trim()) {
+      this.history.push();
       t.text = ta.value.replace(/\s+$/, '');
       t.size = this.size = +size.value;
-      if (isNew) { p.texts.push(t); this.history.push({ list: p.texts, item: t, p }); }
+      if (isNew) p.texts.push(t);
     } else return;
     this.dirty = true;
     this.paintNotes(p);
@@ -386,8 +394,8 @@ class PdfEditor {
     const down = [Math.sin(a), -Math.cos(a)];
     im.x -= right[0] * im.w / 2 + down[0] * im.h / 2;
     im.y -= right[1] * im.w / 2 + down[1] * im.h / 2;
+    this.history.push();
     p.images.push(im);
-    this.history.push({ list: p.images, item: im, p });
     this.dirty = true;
     this.paintNotes(p);
   }
@@ -397,8 +405,10 @@ class PdfEditor {
     const r = await App.modal(el('div', {}, el('label', { text: 'Boyut' }), range), [
       { text: 'Sil', value: 'del' }, { text: 'Vazgeç', value: null }, { text: 'Tamam', value: 'ok', primary: true },
     ]);
+    if (!r) return;
+    this.history.push();
     if (r === 'del') p.images.splice(p.images.indexOf(im), 1);
-    else if (r === 'ok') { const k = +range.value / im.w; im.w *= k; im.h *= k; } else return;
+    else { const k = +range.value / im.w; im.w *= k; im.h *= k; }
     this.dirty = true;
     this.paintNotes(p);
   }
@@ -449,6 +459,7 @@ class PdfEditor {
     const files = r === 'pdf' ? await App.pick('pdfadd', [MIME.pdf], true)
       : r === 'gallery' ? await App.pick('imgadd', MIME.images, true) : await App.camera('imgadd');
     if (!files.length) return;
+    this.history.push();
     await App.busy(async () => {
       if (r === 'pdf') for (const f of files) await this.append(await App.load(f));
       else {
@@ -543,25 +554,14 @@ class PdfEditor {
     for (const [list, hit] of lists) {
       for (let i = list.length - 1; i >= 0; i--) {
         if (!hit(list[i])) continue;
-        const [item] = list.splice(i, 1);
-        this.history.push({ list, item, p, at: i });
+        this.history.push();
+        list.splice(i, 1);
         this.dirty = true;
         this.paintNotes(p);
         return;
       }
     }
     App.toast('Burada silinecek bir not yok');
-  }
-
-  undo() {
-    const h = this.history.pop();
-    if (!h) return App.toast('Geri alınacak bir şey yok');
-    if (h.at !== undefined) h.list.splice(h.at, 0, h.item);
-    else {
-      const i = h.list.indexOf(h.item);
-      if (i >= 0) h.list.splice(i, 1);
-    }
-    this.paintNotes(h.p);
   }
 
   /* Yeni PDF üretir: sayfa sırası, döndürme, silme, notlar ve imzalar uygulanır.

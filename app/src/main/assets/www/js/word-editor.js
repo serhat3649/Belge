@@ -30,9 +30,7 @@ class WordEditor {
 
     // Düğmeye basınca yazı alanındaki seçim kaybolmasın.
     const keep = (b) => { b.addEventListener('mousedown', (e) => e.preventDefault()); return b; };
-    const fmt = (icon, label, cmd) => keep(App.tool(icon, label, () => { document.execCommand(cmd); this.dirty = true; }));
-    fmt('arrow-back-up', 'Geri al', 'undo');
-    fmt('arrow-forward-up', 'Yinele', 'redo');
+    const fmt = (icon, label, cmd) => keep(App.tool(icon, label, () => { this.snap(); document.execCommand(cmd); this.dirty = true; }));
     fmt('bold', 'Kalın', 'bold');
     fmt('italic', 'İtalik', 'italic');
     fmt('underline', 'Altı çizili', 'underline');
@@ -46,6 +44,14 @@ class WordEditor {
     this.box = el('div', { class: 'docx', contenteditable: 'true', spellcheck: 'false' });
     this.renderBlocks(this.body, this.box);
     this.box.addEventListener('input', () => { this.dirty = true; });
+    // Geri/ileri: belgenin görünümünün kopyası; yazarken 1,5 sn'lik parçalar hâlinde
+    this.history = new History(() => this.box.innerHTML, (html) => { this.box.innerHTML = html; });
+    let last = 0;
+    this.snap = () => { this.history.push(); last = Date.now(); };
+    this.box.addEventListener('beforeinput', () => {
+      if (Date.now() - last > 1500) this.history.push();
+      last = Date.now();
+    });
     $('#view').append(this.box);
 
     this.zoom = 1;
@@ -56,6 +62,7 @@ class WordEditor {
   erase() {
     const sel = getSelection();
     if (!sel.rangeCount || !this.box.contains(sel.anchorNode)) return App.toast('Önce silinecek yazıyı seç ya da paragrafa dokun');
+    this.snap();
     if (sel.isCollapsed) {
       const n = sel.anchorNode;
       const para = (n.nodeType === 1 ? n : n.parentElement).closest('.docx p, .docx div.raw');
@@ -75,6 +82,7 @@ class WordEditor {
     const node = sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
     const tr = node && (node.nodeType === 1 ? node : node.parentElement).closest('.docx tr');
     if (!tr) return App.toast('Önce tablodaki bir hücreye dokun');
+    this.snap();
     if (dir < 0) {
       if (tr.parentElement.querySelectorAll(':scope > tr').length < 2) return App.toast('Tablonun son satırı silinemez');
       tr.remove();
@@ -111,6 +119,7 @@ class WordEditor {
       if (!window.find(q, false, false, true)) App.toast('Bulunamadı');
       return;
     }
+    this.snap();
     let n = 0;
     const walker = document.createTreeWalker(this.box, NodeFilter.SHOW_TEXT);
     for (let t = walker.nextNode(); t; t = walker.nextNode()) {

@@ -64,6 +64,16 @@ class DwgViewer {
     this.notes = DwgStore.get(this.keys.notes);
     this.measures = DwgStore.get(this.keys.measures);   // {kind:'len', a, b} | {kind:'area', pts}
     this.loupe = null;          // basılı tutunca büyüteç (ekran konumu)
+    this.history = new History(
+      () => JSON.stringify({ m: this.measures, n: this.notes, p: this.pts }),
+      (json) => {
+        const st = JSON.parse(json);
+        this.measures = st.m;
+        this.notes = st.n;
+        this.pts = st.p;
+        this.saveMeasures();
+        this.saveNotes();
+      });
   }
 
   /* ---------- arayüz ---------- */
@@ -91,7 +101,7 @@ class DwgViewer {
     App.menuItem('İki çizimi karşılaştır', () => this.compareUi());
     App.menuItem('Zemin: koyu / açık', () => { this.dark = !this.dark; this.draw(); });
     App.menuItem('Tüm ölçüleri sil', async () => {
-      if (await App.confirm('Bu çizimdeki tüm ölçüler silinsin mi?')) { this.measures = []; this.saveMeasures(); }
+      if (await App.confirm('Bu çizimdeki tüm ölçüler silinsin mi?')) { this.history.push(); this.measures = []; this.saveMeasures(); }
     });
     $('#btnSave').hidden = true;
 
@@ -174,6 +184,8 @@ class DwgViewer {
     let lastTap = 0;
     let drag = null;   // not modunda çizilen bulut/ok
     let hold = 0;      // basılı tutma zamanlayıcısı (büyüteç)
+    let vtx = null;    // parmağın altındaki ölçü noktası (hareket edince sürüklenir)
+    let vtxMoving = false;
     const pos = (e) => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     const state = () => {
       const a = [...pts.values()];
@@ -187,6 +199,9 @@ class DwgViewer {
       clearTimeout(hold);
       if (pts.size === 1) {
         moved = 0;
+        vtx = ['measure', 'area'].includes(this.mode) ? this.vertexAt(...pos(e)) : null;
+        vtxMoving = false;
+        if (vtx) { this.loupe = pos(e); this.draw(); return; }
         if (['measure', 'area', 'info', 'erase'].includes(this.mode)) {
           const p0 = pos(e);
           hold = setTimeout(() => { this.loupe = p0; this.draw(); }, 300);
@@ -197,6 +212,13 @@ class DwgViewer {
     c.addEventListener('pointermove', (e) => {
       if (!pts.has(e.pointerId)) return;
       pts.set(e.pointerId, pos(e));
+      if (vtx && pts.size === 1) {
+        if (!vtxMoving) { this.history.push(); vtxMoving = true; }
+        vtx.set(this.snapped(...pos(e)));
+        this.loupe = pos(e);
+        this.schedule();
+        return;
+      }
       if (this.loupe && pts.size === 1) { this.loupe = pos(e); this.schedule(); return; }
       const s = state();
       if (Math.hypot(s.x - last.x, s.y - last.y) > 0 && moved + Math.hypot(s.x - last.x, s.y - last.y) > 8) clearTimeout(hold);
@@ -214,6 +236,10 @@ class DwgViewer {
       pts.delete(e.pointerId);
       last = pts.size ? state() : null;
       clearTimeout(hold);
+      if (vtx) {
+        vtx = null;
+        if (vtxMoving) { this.loupe = null; return this.saveMeasures(); }
+      }
       if (this.loupe) {
         const [X, Y] = this.loupe;
         this.loupe = null;
@@ -246,11 +272,24 @@ class DwgViewer {
     return this.space.snapNear(wx, wy, 22 / this.s) || [wx, wy];
   }
 
+  /* Ekrandaki (X,Y)'ye yakın ölçü/alan noktası → {set(p)} (sürükleyerek düzeltmek için) */
+  vertexAt(X, Y) {
+    const near = (p) => p && Math.hypot(...this.toScreen(...p).map((v, i) => v - [X, Y][i])) < 24;
+    for (let i = this.pts.length - 1; i >= 0; i--) if (near(this.pts[i])) return { set: (p) => { this.pts[i] = p; } };
+    for (const m of this.measures) {
+      if (m.kind === 'len') { for (const k of ['a', 'b']) if (near(m[k])) return { set: (p) => { m[k] = p; } }; } else {
+        for (let i = 0; i < m.pts.length; i++) if (near(m.pts[i])) return { set: (p) => { m.pts[i] = p; } };
+      }
+    }
+    return null;
+  }
+
   tap(X, Y) {
     if (this.mode === 'info') return this.info(X, Y);
     if (this.mode === 'note') return this.addTextNote(this.toWorld(X, Y));
     if (this.mode === 'erase') return this.erase(X, Y);
     const p = this.snapped(X, Y);
+    this.history.push();
     if (this.mode === 'measure') {
       this.pts.push(p);
       if (this.pts.length === 2) {
@@ -295,10 +334,10 @@ class DwgViewer {
     const hitN = (n) => (n.kind === 'cloud' ? inside(rect(n.a, n.b)) || near(rect(n.a, n.b), true)
       : n.kind === 'arrow' ? near([n.a, n.b]) : Math.hypot(...S(n.a).map((v, i) => v - [X, Y][i])) < 40);
     for (let i = this.measures.length - 1; i >= 0; i--) {
-      if (hitM(this.measures[i])) { this.measures.splice(i, 1); this.saveMeasures(); return App.toast('Ölçü silindi'); }
+      if (hitM(this.measures[i])) { this.history.push(); this.measures.splice(i, 1); this.saveMeasures(); return App.toast('Ölçü silindi'); }
     }
     for (let i = this.notes.length - 1; i >= 0; i--) {
-      if (hitN(this.notes[i])) { this.notes.splice(i, 1); this.saveNotes(); return App.toast('Not silindi'); }
+      if (hitN(this.notes[i])) { this.history.push(); this.notes.splice(i, 1); this.saveNotes(); return App.toast('Not silindi'); }
     }
     App.toast('Burada silinecek ölçü ya da not yok');
   }
@@ -325,19 +364,21 @@ class DwgViewer {
       ] : []);
   }
 
-  /* Çizimin üstünde, alt araç çubuğunun hemen üzerinde duran bilgi kartı */
+  /* Bilgiler çizimin üstünde, düğmeler (Kapat dahil) altta: başparmak yetişsin, seçilen nesne ortada görünsün. */
   card(body, actions) {
     this.closeCard(false);
-    const c = el('div', { class: 'info-card' },
-      el('button', { class: 'x', 'aria-label': 'Kapat', onclick: () => this.closeCard() }, ic('x')), body,
-      el('div', { class: 'row' }, ...actions.map(([icon, text, fn]) => el('button', { onclick: fn }, ic(icon), el('span', { text })))));
-    $('#view').append(c);
-    this.cardEl = c;
+    const top = el('div', { class: 'info-card' }, body);
+    const bottom = el('div', { class: 'info-actions' },
+      ...actions.map(([icon, text, fn]) => el('button', { onclick: fn }, ic(icon), el('span', { text }))),
+      el('button', { class: 'on', onclick: () => this.closeCard() }, ic('x'), el('span', { text: 'Kapat' })));
+    $('#view').append(top, bottom);
+    $('#toast').hidden = true;
+    this.cardEls = [top, bottom];
   }
 
   closeCard(redraw = true) {
-    this.cardEl?.remove();
-    this.cardEl = null;
+    (this.cardEls || []).forEach((x) => x.remove());
+    this.cardEls = null;
     this.hl = null;
     if (redraw) this.draw();
   }
@@ -408,11 +449,9 @@ class DwgViewer {
       { icon: 'cloud', text: 'Bulut — parmağınla alan çiz', value: 'cloud' },
       { icon: 'arrow-up-right', text: 'Ok — parmağınla çiz', value: 'arrow' },
       { icon: 'text-size', text: 'Yazı — yere dokun', value: 'text' },
-      { icon: 'arrow-back-up', text: 'Son notu sil', value: 'undo' },
       { icon: 'trash', text: 'Tüm notları sil', value: 'clear' },
     ]);
-    if (r === 'undo') { this.notes.pop(); this.saveNotes(); }
-    if (r === 'clear' && (await App.confirm('Bu çizimdeki tüm notlar silinsin mi?'))) { this.notes = []; this.saveNotes(); }
+    if (r === 'clear' && (await App.confirm('Bu çizimdeki tüm notlar silinsin mi?'))) { this.history.push(); this.notes = []; this.saveNotes(); }
     if (r === 'cloud' || r === 'arrow' || r === 'text') {
       if (this.space !== this.dwg.model) { App.toast('Notlar modelde eklenir'); this.space = this.dwg.model; this.fit(); }
       this.noteKind = r;
@@ -423,6 +462,7 @@ class DwgViewer {
   }
 
   addNote(d) {
+    this.history.push();
     this.notes.push({ kind: d.kind, a: d.a, b: d.b });
     this.saveNotes();
   }
@@ -430,6 +470,7 @@ class DwgViewer {
   async addTextNote(p) {
     const str = await App.ask('Not yazısı');
     if (!str) return;
+    this.history.push();
     this.notes.push({ kind: 'text', a: p, str, h: 16 / this.s });
     this.saveNotes();
   }

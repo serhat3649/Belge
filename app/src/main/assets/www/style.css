@@ -158,10 +158,10 @@ canvas.cad { display: block; touch-action: none; }
 .mt th, .mt td { border-bottom: 1px solid var(--acik); padding: 6px 4px; text-align: left; }
 .mt td.num, .mt th:not(:first-child) { text-align: right; }
 .ocr-text { font-size: 14px; line-height: 1.5; margin-top: 8px; }
-.info-card { position: absolute; left: 8px; right: 8px; bottom: 8px; background: #fff; border-radius: 16px; box-shadow: 0 6px 24px #0003; padding: 14px 14px 12px; z-index: 10; }
-.info-card .kv { gap: 6px; padding-right: 30px; font-size: 14px; }
-.info-card .row { margin-top: 10px; }
-.info-card .row button { flex: 1; font-size: 14px; padding: 10px; }
-.info-card .x { position: absolute; top: 8px; right: 8px; background: transparent; padding: 6px; color: var(--ikincil); }
+.info-card { position: absolute; left: 8px; right: 8px; top: 8px; background: #fff; border-radius: 16px; box-shadow: 0 6px 24px #0003; padding: 12px 14px; z-index: 10; }
+.info-card .kv { gap: 6px; font-size: 14px; }
+.info-actions { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 6px; z-index: 10; }
+.info-actions button { flex: 1; font-size: 14px; padding: 12px 8px; background: #fff; box-shadow: 0 4px 16px #0003; }
+.info-actions button.on { background: var(--ana); color: #fff; }
 .xl td.rng { background: #dbe6f5; }
 .xl-bar input[readonly] { font-size: 13px; background: var(--acik); }
