@@ -41,7 +41,7 @@ android {
         jvmTarget = "17"
     }
     androidResources {
-        noCompress += listOf("ttf", "bcmap", "pfb", "wasm")
+        noCompress += listOf("ttf", "bcmap", "pfb")
     }
     lint {
         abortOnError = false

@@ -49,10 +49,7 @@ class WordEditor {
     $('#view').append(this.box);
 
     this.zoom = 1;
-    App.pinch(this.box, (f) => { this.box.style.zoom = this.zoom * f; }, (f) => {
-      this.zoom = Math.min(3, Math.max(0.5, this.zoom * f));
-      this.box.style.zoom = this.zoom;
-    });
+    App.pinchZoom($('#view'), this.box, { get: () => this.zoom, set: (z) => { this.zoom = z; }, min: 0.5, max: 3 });
   }
 
   /* Seçili yazıyı, seçim yoksa imlecin bulunduğu paragrafı siler (Geri al ile döner). */

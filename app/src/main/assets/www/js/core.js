@@ -7,10 +7,11 @@ const MIME = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
   images: ['image/jpeg', 'image/png', 'image/webp'],
+  zip: ['application/zip', 'application/x-zip-compressed'],
   cad: ['image/vnd.dwg', 'image/x-dwg', 'application/acad', 'application/dwg', 'application/x-dwg', 'image/vnd.dxf', 'application/dxf', 'application/octet-stream'],
 };
-const OPENABLE = [MIME.pdf, MIME.docx, MIME.xlsx, MIME.xlsm, ...MIME.cad];
-const ICON = { pdf: 'file-type-pdf', docx: 'file-type-docx', xlsx: 'file-spreadsheet', dwg: 'vector' };
+const OPENABLE = [MIME.pdf, MIME.docx, MIME.xlsx, MIME.xlsm, ...MIME.zip, ...MIME.cad];
+const ICON = { pdf: 'file-type-pdf', docx: 'file-type-docx', xlsx: 'file-spreadsheet', dwg: 'vector', zip: 'file-zip' };
 
 const $ = (s) => document.querySelector(s);
 
@@ -79,6 +80,7 @@ function kindOf(info) {
   if (ext === 'docx' || info.mime === MIME.docx) return 'docx';
   if (ext === 'xlsx' || ext === 'xlsm' || info.mime === MIME.xlsx || info.mime === MIME.xlsm) return 'xlsx';
   if (ext === 'dwg' || ext === 'dxf' || /dwg|dxf|acad/.test(info.mime)) return 'dwg';
+  if (ext === 'zip' || MIME.zip.includes(info.mime)) return 'zip';
   return null;
 }
 
@@ -205,7 +207,24 @@ const App = {
   async openDoc(info) {
     const kind = kindOf(info);
     if (!kind) return this.toast('Bu dosya türü desteklenmiyor');
+    if (kind === 'zip') return this.openZip(info);
     await this.openWith(kind, () => this.load(info), info);
+  },
+
+  /* Zip içindeki açılabilir dosyaları listeler; seçileni açar (kaydederken yeni dosya olarak). */
+  async openZip(info) {
+    let entries = [];
+    await this.busy(async () => {
+      const zip = await JSZip.loadAsync(await this.load(info));
+      entries = Object.values(zip.files).filter((f) => !f.dir && !/(^|\/)(__MACOSX|\.)/.test(f.name) && ['pdf', 'docx', 'xlsx', 'dwg'].includes(kindOf({ name: f.name, mime: '' })));
+    });
+    if (!entries.length) return this.toast('Zip içinde açılabilir dosya yok');
+    Recent.add(info);
+    const f = entries.length === 1 ? entries[0] : await this.choose(`${info.name} — ${entries.length} dosya`,
+      entries.map((e) => ({ icon: ICON[kindOf({ name: e.name, mime: '' })], text: e.name, value: e })));
+    if (!f) return;
+    const name = f.name.split('/').pop();
+    await this.openWith(kindOf({ name, mime: '' }), () => f.async('uint8array'), { id: null, name, mime: '' });
   },
 
   async newDoc(kind) {
@@ -278,6 +297,10 @@ const App = {
 
   async save(mode) {
     if (!this.cur) return;
+    if (this.cur.prepareSave) {   // düzenleyici kaydetmeden önce soru sorabilir (ör. taramada biçim)
+      mode = await this.cur.prepareSave(mode);
+      if (!mode) return;
+    }
     await this.busy(async () => {
       const bytes = await this.cur.build();
       this.saving = 'doc';
@@ -303,8 +326,11 @@ const App = {
 
   async busy(fn) {
     $('#busy').hidden = false;
-    try { await fn(); } catch (e) { console.error(e); this.toast('Hata: ' + e.message); } finally { $('#busy').hidden = true; }
+    try { await fn(); } catch (e) { console.error(e); this.toast('Hata: ' + e.message); } finally { $('#busy').hidden = true; this.progress(''); }
   },
+
+  /* Bekleme ekranında ilerleme yazısı */
+  progress(text) { $('#busyText').textContent = text; },
 
   toast(msg) {
     const t = $('#toast');
@@ -372,23 +398,52 @@ const App = {
 
   sep() { $('#tools').append(el('span', { class: 'sep' })); },
 
-  /* İki parmakla yakınlaştırma: live(oran) parmaklar hareket ederken, done(oran) bırakınca çağrılır. */
-  pinch(target, live, done) {
+  /* İki parmakla yakınlaştırma; parmakların ortasındaki nokta yerinde kalır.
+     scroller: kaydırılan kutu, content: CSS zoom ile büyüyen öğe (ya da onu veren işlev), get/set: kalıcı yakınlık.
+     relative: içerik bırakınca set() ile yeniden çiziliyorsa (PDF), canlı önizleme göreli büyütülür. */
+  pinchZoom(scroller, content, { get, set, min = 0.4, max = 4, relative = false }) {
     let d0 = 0;
-    let f = 1;
-    const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
-    target.addEventListener('touchstart', (e) => {
-      if (e.touches.length === 2) { d0 = dist(e.touches); f = 1; }
+    let z0 = 1;
+    let z = 1;
+    let ax = 0;
+    let ay = 0;
+    let px = 0;
+    let py = 0;
+    const target = () => (typeof content === 'function' ? content() : content);
+    const two = (t) => [Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY), (t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2];
+    const place = () => {
+      const k = relative ? z / z0 : z;
+      scroller.scrollLeft = ax * k - px;
+      scroller.scrollTop = ay * k - py;
+    };
+    scroller.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 2) return;
+      const [d, cx, cy] = two(e.touches);
+      const r = scroller.getBoundingClientRect();
+      d0 = d;
+      z0 = z = get();
+      px = cx - r.left;
+      py = cy - r.top;
+      const k = relative ? 1 : z0;
+      ax = (scroller.scrollLeft + px) / k;
+      ay = (scroller.scrollTop + py) / k;
     }, { passive: true });
-    target.addEventListener('touchmove', (e) => {
+    scroller.addEventListener('touchmove', (e) => {
       if (!d0 || e.touches.length !== 2) return;
       e.preventDefault();
-      f = dist(e.touches) / d0;
-      live(f);
+      z = Math.min(max, Math.max(min, (z0 * two(e.touches)[0]) / d0));
+      target().style.zoom = relative ? z / z0 : z;
+      place();
     }, { passive: false });
-    const end = () => { if (d0) { d0 = 0; done(f); } };
-    target.addEventListener('touchend', end);
-    target.addEventListener('touchcancel', end);
+    const end = () => {
+      if (!d0) return;
+      d0 = 0;
+      if (relative) target().style.zoom = '';
+      set(z);
+      place();
+    };
+    scroller.addEventListener('touchend', end);
+    scroller.addEventListener('touchcancel', end);
   },
 };
 

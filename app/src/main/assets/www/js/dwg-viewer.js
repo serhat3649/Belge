@@ -113,6 +113,7 @@ class DwgViewer {
   async build() { return this.bytes; }
 
   setMode(m) {
+    this.closeCard(false);
     if (m !== 'pan' && m !== 'note' && this.space !== this.dwg.model) {
       App.toast('Bu araç için önce "Model"e geç (Pafta düğmesi)');
       return this.setModeButton('pan');
@@ -304,25 +305,41 @@ class DwgViewer {
 
   /* ---------- nesne bilgisi ---------- */
 
-  async info(X, Y) {
+  /* Seçilen nesnenin bilgisi alttaki kartta gösterilir; ekran kilitlenmez, gezinme sürer. */
+  info(X, Y) {
     const [wx, wy] = this.toWorld(X, Y);
     const o = this.space.pick(wx, wy, 14 / this.s, this.visible);
-    const coord = `X: ${fmtNum(wx, 3)}   Y: ${fmtNum(wy, 3)}`;
-    if (!o) return App.toast('Nesne yok — ' + coord);
+    const coord = `X ${fmtNum(wx, 3)}   Y ${fmtNum(wy, 3)}`;
     this.hl = o;
     this.draw();
     const TYPE = { LINE: 'Çizgi', LWPOLYLINE: 'Çoklu çizgi', POLYLINE2D: 'Çoklu çizgi', POLYLINE3D: '3B çoklu çizgi', ARC: 'Yay', CIRCLE: 'Daire', ELLIPSE: 'Elips', SPLINE: 'Eğri', '3DFACE': 'Yüzey', LEADER: 'Kılavuz çizgi', MLINE: 'Çoklu hat' };
-    const rows = [['Tür', TYPE[o.type] || o.type], ['Katman', o.layer], ['Uzunluk', `${fmtNum(o.len, 3)} ${this.unit}`]];
-    if (o.type === 'CIRCLE') rows.push(['Çap', `${fmtNum(o.len / Math.PI, 3)} ${this.unit}`]);
-    if (o.block) rows.push(['Blok', o.block]);
+    const rows = o ? [['Tür', TYPE[o.type] || o.type], ['Katman', o.layer], ['Uzunluk', this.lenText(o.len)]] : [['Nesne', 'yok']];
+    if (o && o.type === 'CIRCLE') rows.push(['Çap', this.lenText(o.len / Math.PI)]);
+    if (o && o.block) rows.push(['Blok', o.block]);
     rows.push(['Koordinat', coord]);
-    const body = el('div', { class: 'kv' }, ...rows.map(([k, v]) => el('div', {}, el('b', { text: k }), el('span', { text: v }))));
-    const r = await App.modal(body, [{ text: 'Katmanı gizle', value: 'hide' }, { text: 'Katman metrajı', value: 'sum' }, { text: 'Kapat', value: null, primary: true }]);
+    const layer = o && this.dwg.layers.get(o.layer);
+    this.card(el('div', { class: 'kv' }, ...rows.map(([k, v]) => el('div', {}, el('b', { text: k }), el('span', { text: v })))),
+      o ? [
+        ['eye-off', 'Katmanı gizle', () => { if (layer) layer.on = false; this.closeCard(); }],
+        ['report-analytics', 'Katman metrajı', () => this.metrajUi(o.layer)],
+      ] : []);
+  }
+
+  /* Çizimin üstünde, alt araç çubuğunun hemen üzerinde duran bilgi kartı */
+  card(body, actions) {
+    this.closeCard(false);
+    const c = el('div', { class: 'info-card' },
+      el('button', { class: 'x', 'aria-label': 'Kapat', onclick: () => this.closeCard() }, ic('x')), body,
+      el('div', { class: 'row' }, ...actions.map(([icon, text, fn]) => el('button', { onclick: fn }, ic(icon), el('span', { text })))));
+    $('#view').append(c);
+    this.cardEl = c;
+  }
+
+  closeCard(redraw = true) {
+    this.cardEl?.remove();
+    this.cardEl = null;
     this.hl = null;
-    const layer = this.dwg.layers.get(o.layer);
-    if (r === 'hide' && layer) layer.on = false;
-    this.draw();
-    if (r === 'sum') this.metrajUi(o.layer);
+    if (redraw) this.draw();
   }
 
   /* ---------- metraj ---------- */

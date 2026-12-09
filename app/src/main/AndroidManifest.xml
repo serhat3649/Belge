@@ -36,6 +36,8 @@
                 <data android:mimeType="image/vnd.dxf" />
                 <data android:mimeType="application/dxf" />
                 <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

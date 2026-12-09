@@ -14,7 +14,7 @@
   <div class="home-body">
     <div id="recent"></div>
     <div class="grid">
-      <button class="alt" id="btnScan"><i class="ti ti-camera"></i>Fotoğraftan PDF</button>
+      <button class="alt" id="btnScan"><i class="ti ti-scan"></i>Belge tara</button>
       <button class="alt" id="btnMerge"><i class="ti ti-files"></i>PDF birleştir</button>
       <button class="alt" id="btnNewDocx"><i class="ti ti-file-type-docx"></i>Yeni Word</button>
       <button class="alt" id="btnNewXlsx"><i class="ti ti-file-spreadsheet"></i>Yeni Excel</button>
@@ -44,7 +44,7 @@
   </div>
 </div>
 <div id="toast" class="toast" hidden></div>
-<div id="busy" class="busy" hidden><div class="spin"></div></div>
+<div id="busy" class="busy" hidden><div class="spin"></div><div id="busyText"></div></div>
 <div id="print"></div>
 <style id="pageStyle"></style>
 
@@ -57,6 +57,7 @@
 <script src="js/pdf-editor.js"></script>
 <script src="js/word-editor.js"></script>
 <script src="js/excel-editor.js"></script>
+<script src="js/ocr.js"></script>
 <script src="js/scan.js"></script>
 <script src="js/dwg-scene.js"></script>
 <script src="js/dwg-viewer.js"></script>

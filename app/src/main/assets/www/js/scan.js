@@ -1,4 +1,5 @@
-/* Fotoğraftan PDF: kamera/galeri fotoğrafları → köşelerden düzleştir, döndür, belge modu → PDF. */
+/* Belge tarama: kamera/galeri fotoğrafları → köşelerden düzleştir, döndür, belge modu →
+   kaydederken seçilen biçim: PDF, aranabilir PDF, Word (yazı tanıma), JPG. */
 'use strict';
 
 App.editors.scan = {
@@ -14,6 +15,7 @@ class ScanEditor {
     this.mime = MIME.pdf;
     this.items = [];        // {bmp, rot, quad: [sol üst, sağ üst, sağ alt, sol alt]}
     this.enhance = true;
+    this.format = 'pdf';
   }
 
   get dirty() { return this.items.length > 0 && !this.saved; }
@@ -147,14 +149,47 @@ class ScanEditor {
     this.render();
   }
 
+  /* Kaydetmeden önce biçimi sorar; dosya adı ve türü buna göre değişir. */
+  async prepareSave(mode) {
+    if (!this.items.length) { App.toast('Önce fotoğraf ekle'); return null; }
+    if (mode === 'share' && this.format && this.asked) return mode;
+    const f = await App.choose('Hangi biçimde kaydedilsin?', [
+      { icon: 'file-type-pdf', text: 'PDF', value: 'pdf' },
+      { icon: 'file-search', text: 'Aranabilir PDF (yazı tanıma)', value: 'ocrpdf' },
+      { icon: 'file-type-docx', text: 'Word — yazıya çevir (yazı tanıma)', value: 'docx' },
+      { icon: 'photo', text: this.items.length > 1 ? 'JPG resimler (zip içinde)' : 'JPG resim', value: 'jpg' },
+    ]);
+    if (!f) return null;
+    this.format = f;
+    this.asked = true;
+    const ext = { pdf: 'pdf', ocrpdf: 'pdf', docx: 'docx', jpg: this.items.length > 1 ? 'zip' : 'jpg' }[f];
+    this.mime = { pdf: MIME.pdf, docx: MIME.docx, zip: 'application/zip', jpg: 'image/jpeg' }[ext];
+    const name = baseName(App.info.name) + '.' + ext;
+    // Biçim değiştiyse eski dosyanın üstüne yazma: yeni dosya oluştur.
+    if (name !== App.info.name) { App.info = { id: null, name, mime: this.mime }; $('#docName').textContent = name; if (mode === 'overwrite') mode = 'new'; }
+    return mode;
+  }
+
   async build() {
     if (!this.items.length) throw new Error('Önce fotoğraf ekle');
-    return canvasesToPdf(this.items.map((it) => this.process(it, 2000)));
+    const pages = this.items.map((it) => this.process(it, 2000));
+    if (this.format === 'pdf') return canvasesToPdf(pages);
+    if (this.format === 'jpg') {
+      const jpg = async (c) => new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9))).arrayBuffer());
+      if (pages.length === 1) return jpg(pages[0]);
+      const zip = new JSZip();
+      for (let i = 0; i < pages.length; i++) zip.file(`${baseName(App.info.name)}_${i + 1}.jpg`, await jpg(pages[i]));
+      return zip.generateAsync({ type: 'uint8array' });
+    }
+    const results = await Ocr.readAll(pages);
+    if (this.format === 'ocrpdf') return Ocr.searchablePdf(pages, results);
+    return Ocr.docx(results.map((r) => r.text).join('\n\n'));
   }
 
   async toPdfEditor() {
     if (!this.items.length) return App.toast('Önce fotoğraf ekle');
     let bytes;
+    this.format = 'pdf';
     await App.busy(async () => { bytes = await this.build(); });
     this.saved = true;
     const info = { ...App.info };

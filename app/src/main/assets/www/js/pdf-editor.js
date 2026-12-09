@@ -61,6 +61,28 @@ function trimCanvas(c) {
   return o;
 }
 
+/* PDF baytlarını sayfa sayfa beyaz zeminli kanvaslara çizer → [{canvas, size: [genişlik, yükseklik] (pt)}] */
+async function renderPdf(bytes, dpi) {
+  const doc = await pdfjsLib.getDocument({ data: bytes.slice(), cMapUrl: 'lib/cmaps/', cMapPacked: true, standardFontDataUrl: 'lib/standard_fonts/' }).promise;
+  const out = [];
+  try {
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      const v1 = page.getViewport({ scale: 1 });
+      const vp = page.getViewport({ scale: dpi / 72 });
+      const c = el('canvas');
+      c.width = Math.ceil(vp.width);
+      c.height = Math.ceil(vp.height);
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: g, viewport: vp }).promise;
+      out.push({ canvas: c, size: [v1.width, v1.height] });
+    }
+  } finally { doc.destroy(); }
+  return out;
+}
+
 /* "1-3, 5" → [0,1,2,4] (sayfa sayısı içinde kalanlar) */
 function parsePages(text, count) {
   const out = new Set();
@@ -120,10 +142,11 @@ class PdfEditor {
 
     App.menuItem('Sayfa ayır', () => this.split());
     App.menuItem('Küçült', () => this.compress());
+    App.menuItem('Yazı tanı (OCR)', () => this.ocr());
 
     this.box = el('div', { class: 'pdf' });
     $('#view').append(this.box);
-    App.pinch(this.box, (f) => { this.box.style.zoom = f; }, (f) => { this.box.style.zoom = ''; this.setZoom(this.zoom * f); });
+    App.pinchZoom($('#view'), this.box, { get: () => this.zoom, set: (z) => this.setZoom(z), min: 0.5, max: 4, relative: true });
     this.obs = new IntersectionObserver((ents) => ents.forEach((e) => e.isIntersecting && this.draw(e.target.page)), { root: $('#view'), rootMargin: '600px' });
     this.layout();
   }
@@ -459,29 +482,36 @@ class PdfEditor {
     if (!dpi) return;
     await App.busy(async () => {
       const full = await this.build();
-      const doc = await pdfjsLib.getDocument({ data: full.slice(), cMapUrl: 'lib/cmaps/', cMapPacked: true, standardFontDataUrl: 'lib/standard_fonts/' }).promise;
+      const pages = await renderPdf(full, dpi);
       const out = await PDFLib.PDFDocument.create();
-      for (let i = 1; i <= doc.numPages; i++) {
-        const page = await doc.getPage(i);
-        const v1 = page.getViewport({ scale: 1 });
-        const vp = page.getViewport({ scale: dpi / 72 });
-        const c = el('canvas');
-        c.width = Math.ceil(vp.width);
-        c.height = Math.ceil(vp.height);
-        const g = c.getContext('2d');
-        g.fillStyle = '#fff';
-        g.fillRect(0, 0, c.width, c.height);
-        await page.render({ canvasContext: g, viewport: vp }).promise;
-        const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.6));
-        const img = await out.embedJpg(await blob.arrayBuffer());
-        out.addPage([v1.width, v1.height]).drawImage(img, { x: 0, y: 0, width: v1.width, height: v1.height });
+      for (const { canvas, size } of pages) {
+        const img = await out.embedJpg(await (await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.6))).arrayBuffer());
+        out.addPage(size).drawImage(img, { x: 0, y: 0, width: size[0], height: size[1] });
       }
-      doc.destroy();
       const small = await out.save();
       if (small.length >= full.length) return App.toast(`Küçülmedi (${fmtSize(full.length)}), dosya zaten küçük`);
       App.toast(`${fmtSize(full.length)} → ${fmtSize(small.length)}`);
       App.exportFile(baseName(App.info.name) + '_kucuk.pdf', MIME.pdf, small);
     });
+  }
+
+  /* Taranmış PDF'teki yazıyı tanır: metni göster/kopyala/Word ya da aranabilir PDF. */
+  async ocr() {
+    const r = await App.choose('Yazı tanıma (taranmış sayfalar için)', [
+      { icon: 'file-text', text: 'Yazıyı göster, kopyala ya da Word yap', value: 'text' },
+      { icon: 'file-search', text: 'Aranabilir PDF olarak kaydet', value: 'pdf' },
+    ]);
+    if (!r) return;
+    let text = null;
+    await App.busy(async () => {
+      App.progress('Sayfalar hazırlanıyor…');
+      const pages = await renderPdf(await this.build(), 220);
+      const canvases = pages.map((p) => p.canvas);
+      const res = await Ocr.readAll(canvases);
+      if (r === 'pdf') App.exportFile(baseName(App.info.name) + '_aranabilir.pdf', MIME.pdf, await Ocr.searchablePdf(canvases, res, pages.map((p) => p.size)));
+      else text = res.map((x) => x.text).join('\n\n');
+    });
+    if (text !== null) Ocr.showText(text, baseName(App.info.name));
   }
 
   async pickColor() {

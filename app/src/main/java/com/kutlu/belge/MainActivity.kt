@@ -85,8 +85,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WebView.setWebContentsDebuggingEnabled(true)
 
+        val assets = WebViewAssetLoader.AssetsPathHandler(this)
         loader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/assets/") { path -> assets.handle(path)?.apply { mimeFor(path)?.let { mimeType = it } } }
             .addPathHandler("/doc/") { path -> docResponse(path) }
             .build()
 
@@ -156,6 +157,15 @@ class MainActivity : ComponentActivity() {
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         } catch (_: Exception) { }
+    }
+
+    /** Betik ve wasm dosyalarına doğru türü ver (WebView tahmini cihaza göre değişebiliyor). */
+    private fun mimeFor(path: String): String? = when (path.substringAfterLast('.').lowercase()) {
+        "js", "mjs" -> "text/javascript"
+        "wasm" -> "application/wasm"
+        "css" -> "text/css"
+        "json" -> "application/json"
+        else -> null
     }
 
     private fun docResponse(path: String): WebResourceResponse? {
