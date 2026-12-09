@@ -395,3 +395,29 @@ const DRAW_TOOLS = [
 ];
 
 const DRAW_COLORS = ['#00c853', '#ff3b30', '#2979ff', '#d500f9', '#ffffff'];
+
+/* Toplanabilir değer: uzunluk türü ölçülerde {len}, alanda {area, per} (dünya birimi) */
+function measureValue(ms) {
+  if (ms.kind === 'len') return { len: dist(ms.a, ms.b) };
+  if (ms.kind === 'lin') return { len: Math.max(Math.abs(ms.b[0] - ms.a[0]), Math.abs(ms.b[1] - ms.a[1])) };
+  if (ms.kind === 'arc') return { len: polyLen(ms.pts) };
+  if (ms.kind === 'arc3') { const k = arcInfo(...ms.pts); return k ? { len: k.r * Math.abs(k.sweep) } : {}; }
+  if (ms.kind === 'area') return { area: polyArea(ms.pts), per: polyLen(ms.pts, true) };
+  return {};
+}
+
+/* Çizimin dönüştürülmüş kopyası. f: nokta → nokta, k: ölçek katsayısı (boy, yarıçap, yazı için).
+   keepRect false ise dikdörtgen çoklu çizgiye çevrilir (döndürünce eksenle hizası bozulur). */
+function transformShape(d, f, k = 1, keepRect = true) {
+  const o = JSON.parse(JSON.stringify(d));
+  if (o.t === 'rect' && !keepRect) { o.t = 'pline'; o.pts = rectPts(...o.pts); o.closed = true; }
+  if (o.pts) o.pts = o.pts.map(f);
+  if (o.ring) o.ring = o.ring.map(f);
+  for (const key of ['a', 'b', 'c', 'p']) if (Array.isArray(o[key])) o[key] = f(o[key]);
+  for (const key of ['r', 'h', 'bump', 'sp']) if (typeof o[key] === 'number') o[key] *= k;
+  if (o.t === 'cloud') { const q = rectPts(...o.pts); o.pts = [[Math.min(...q.map((p) => p[0])), Math.min(...q.map((p) => p[1]))], [Math.max(...q.map((p) => p[0])), Math.max(...q.map((p) => p[1]))]]; }
+  return o;
+}
+
+/* Ekranda gösterilen birimlerin mm karşılığı */
+const DISP_MM = { mm: 1, cm: 10, m: 1000, 'inç': 25.4, ft: 304.8 };

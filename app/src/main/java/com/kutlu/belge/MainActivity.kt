@@ -3,6 +3,8 @@ package com.kutlu.belge
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -25,6 +27,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowInsetsControllerCompat
+import android.graphics.Color
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
 import org.json.JSONObject
@@ -401,6 +405,24 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun openPath(path: String): String = register(Uri.fromFile(File(path))).toString()
+
+        /* Ekran döndürme kilidi: açıkken o anki yönde kalır */
+        @JavascriptInterface
+        fun lockOrientation(lock: Boolean) = runOnUiThread {
+            requestedOrientation = if (lock) ActivityInfo.SCREEN_ORIENTATION_LOCKED else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+
+        /* Koyu/açık temada alttaki gezinme çubuğunun rengi */
+        @JavascriptInterface
+        fun navBar(color: String, light: Boolean) = runOnUiThread {
+            window.navigationBarColor = Color.parseColor(color)
+            WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightNavigationBars = light
+        }
+
+        /* Telefon koyu temada mı (tema "Telefona göre" iken) */
+        @JavascriptInterface
+        fun nightMode(): Boolean =
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
         @JavascriptInterface
         fun toast(msg: String) = runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }

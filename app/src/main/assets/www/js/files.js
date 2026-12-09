@@ -121,9 +121,10 @@ const Files = {
 
   row(f) {
     const sub = `${f.dir} · ${new Date(f.t).toLocaleDateString('tr-TR')} · ${fmtSize(f.size)}`;
-    return el('div', { class: 'recent' },
-      el('button', { class: 'open', onclick: () => App.openDoc(JSON.parse(Bridge.openPath(f.path))) },
-        ic(ICON[kindOf({ name: f.name, mime: '' })] || 'file'),
-        el('span', { class: 'nm' }, el('span', { text: f.name }), el('small', { text: sub }))));
+    const open = el('button', { class: 'open', onclick: () => App.openDoc(JSON.parse(Bridge.openPath(f.path))) },
+      ic(ICON[kindOf({ name: f.name, mime: '' })] || 'file'),
+      el('span', { class: 'nm' }, el('span', { text: f.name }), el('small', { text: sub })));
+    starHold(open, { key: f.path, path: f.path, name: f.name, mime: '' });
+    return el('div', { class: 'recent' }, open);
   },
 };

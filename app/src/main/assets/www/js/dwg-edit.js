@@ -8,6 +8,11 @@ const EDIT_TOOLS = [
   { value: 'offset', text: 'Ötele', svg: svgIcon('<path d="M8 34V14h10V6h14v14H22v14"/><path class="a" d="M12 34V18h10V10h6v6H18v18"/>') },
   { value: 'fillet', text: 'Köşe yuvarlat', svg: svgIcon('<path class="a" d="M8 32A24 24 0 0 1 32 8"/><path d="M8 32h24V8" stroke-dasharray="3 3"/>') },
   { value: 'chamfer', text: 'Köşe kırp', svg: svgIcon('<path class="a" d="M8 32L32 8"/><path d="M8 32h24V8" stroke-dasharray="3 3"/>') },
+  { value: 'copy', text: 'Kopyala', svg: svgIcon('<rect x="6" y="14" width="16" height="16"/><rect class="a" x="18" y="6" width="16" height="16"/>') },
+  { value: 'rotate', text: 'Döndür', svg: svgIcon('<rect x="8" y="16" width="16" height="12"/><path class="a" d="M30 10a14 14 0 0 1 2 16M30 10l-5 1M30 10l1 5"/>' + dot(8, 28)) },
+  { value: 'mirror', text: 'Ayna', svg: svgIcon('<path d="M20 4v32" stroke-dasharray="3 3"/><path d="M16 10L6 30h10z"/><path class="a" d="M24 10l10 20H24z"/>') },
+  { value: 'scale', text: 'Ölçekle', svg: svgIcon('<rect x="6" y="20" width="12" height="12"/><rect class="a" x="6" y="6" width="26" height="26"/><path d="M18 20l10-10"/>') },
+  { value: 'array', text: 'Dizi', svg: svgIcon('<rect x="5" y="14" width="8" height="8"/><rect class="a" x="16" y="14" width="8" height="8"/><rect class="a" x="27" y="14" width="8" height="8"/>') },
 ];
 
 const EDIT_HINT = {
@@ -16,6 +21,11 @@ const EDIT_HINT = {
   offset: 'Bir çizgiye dokun, sonra kopyanın gideceği tarafa dokun',
   fillet: 'Birleşecek iki çizgiye sırayla dokun',
   chamfer: 'Kırpılacak köşenin iki çizgisine sırayla dokun',
+  copy: 'Kopyalanacak çizime dokun, sonra yeni yerine dokun; art arda kopyalayabilirsin',
+  rotate: 'Döndürülecek çizime dokun, sonra dönme merkezine dokun',
+  mirror: 'Çizime dokun, sonra ayna çizgisinin iki noktasına dokun',
+  scale: 'Ölçeklenecek çizime dokun, sonra merkeze dokun',
+  array: 'Çoğaltılacak çizime dokun, adet ve aralığı yaz, sonra yöne dokun',
 };
 
 /* Mesafe soran araçlar ve sorusu */
@@ -83,6 +93,9 @@ function offsetPoly(pts, closed, D) {
 
 const unit = (v) => { const L = Math.hypot(...v) || 1; return [v[0] / L, v[1] / L]; };
 
+/* Seçilen çizimi taşıyan/çoğaltan araçlar */
+const TRANSFORMS = new Set(['copy', 'rotate', 'mirror', 'scale', 'array']);
+
 /* ---------- görüntüleyiciye eklenen düzenleme işlevleri ---------- */
 
 Object.assign(DwgViewer.prototype, {
@@ -116,6 +129,7 @@ Object.assign(DwgViewer.prototype, {
   },
 
   editTap(X, Y) {
+    if (TRANSFORMS.has(this.etype)) return this.transformTap(X, Y);
     if (this.etype === 'trim' || this.etype === 'extend') return this.trimExtendTap(X, Y);
     if (this.etype === 'offset') return this.offsetTap(X, Y);
     return this.cornerTap(X, Y);
@@ -245,7 +259,7 @@ Object.assign(DwgViewer.prototype, {
     }
     const o = this.eOff;
     this.eOff = null;
-    const D = this.editValue();
+    const D = this.wLen(this.editValue());
     const w = this.toWorld(X, Y);
     let shape;
     if (o.circle && (o.d ? o.d.t === 'circle' || o.d.t === 'arc' : true)) {
@@ -286,7 +300,7 @@ Object.assign(DwgViewer.prototype, {
     const u2 = dir(r);
     const th = Math.acos(Math.max(-1, Math.min(1, u1[0] * u2[0] + u1[1] * u2[1])));
     if (th < 1e-3 || th > Math.PI - 1e-3) { this.draw(); return App.toast('Çizgiler aynı doğrultuda; köşe yok'); }
-    const V = this.editValue();
+    const V = this.wLen(this.editValue());
     const fillet = this.etype === 'fillet';
     const t = fillet ? V / Math.tan(th / 2) : V;
     const T1 = [P[0] + u1[0] * t, P[1] + u1[1] * t];
@@ -347,8 +361,116 @@ Object.assign(DwgViewer.prototype, {
     setPoly(f.d, np, closed);
   },
 
+  /* ---------- kopyala, döndür, ayna, ölçekle, dizi ---------- */
+
+  async transformTap(X, Y) {
+    const t = this.etype;
+    if (!this.eSel) {
+      const i = this.drawAt(X, Y);
+      if (i < 0) return App.toast('Kendi çizdiğin bir nesneye dokun');
+      this.eSel = { d: this.draws[i], base: this.nextPoint(X, Y), pts: [] };
+      if (t === 'array') return this.arrayAsk();
+      App.hint('dwgsec-' + t, { copy: 'Şimdi yeni yerine dokun', rotate: 'Şimdi dönme merkezine dokun', mirror: 'Ayna çizgisinin ilk noktasına dokun', scale: 'Şimdi ölçek merkezine dokun' }[t]);
+      return this.draw();
+    }
+    const sel = this.eSel;
+    const p = this.nextPoint(X, Y);
+    if (t === 'copy') {
+      const dx = p[0] - sel.base[0];
+      const dy = p[1] - sel.base[1];
+      return this.addCopy(transformShape(sel.d, (q) => [q[0] + dx, q[1] + dy]));
+    }
+    if (t === 'array') return this.arrayMake(p);
+    if (t === 'mirror' && !sel.pts.length) { sel.pts.push(p); return this.draw(); }
+    this.eSel = null;
+    if (t === 'rotate' || t === 'scale') {
+      const v = parseFloat(String(await App.ask(t === 'rotate' ? 'Açı (derece, saat tersine +)' : 'Ölçek katsayısı (ör. 2 ya da 0,5)', localStorage.getItem('dwgduz:' + t) || '') || '').replace(',', '.'));
+      if (!Number.isFinite(v) || (t === 'scale' && v <= 0)) { this.draw(); return App.toast('Geçerli bir sayı yaz'); }
+      localStorage.setItem('dwgduz:' + t, String(v));
+      const a = (v * Math.PI) / 180;
+      const f = t === 'rotate'
+        ? (q) => [p[0] + (q[0] - p[0]) * Math.cos(a) - (q[1] - p[1]) * Math.sin(a), p[1] + (q[0] - p[0]) * Math.sin(a) + (q[1] - p[1]) * Math.cos(a)]
+        : (q) => [p[0] + (q[0] - p[0]) * v, p[1] + (q[1] - p[1]) * v];
+      return this.replaceShape(sel.d, transformShape(sel.d, f, t === 'scale' ? v : 1, t === 'scale'));
+    }
+    // Ayna: iki noktadan geçen doğruya göre yansıma
+    const [a, b] = [sel.pts[0], p];
+    if (!dist(a, b)) { this.draw(); return App.toast('Ayna çizgisi için iki ayrı nokta gerekli'); }
+    const u = unit([b[0] - a[0], b[1] - a[1]]);
+    const f = (q) => {
+      const k = (q[0] - a[0]) * u[0] + (q[1] - a[1]) * u[1];
+      const m = [a[0] + u[0] * k, a[1] + u[1] * k];
+      return [2 * m[0] - q[0], 2 * m[1] - q[1]];
+    };
+    const keep = await App.choose('Asıl çizim kalsın mı?', [
+      { icon: 'copy', text: 'Kalsın (ayna kopya ekle)', value: 'keep' },
+      { icon: 'trash', text: 'Silinsin', value: 'del' },
+    ]);
+    if (!keep) return this.draw();
+    const m = transformShape(sel.d, f, 1, false);
+    if (keep === 'keep') this.addCopy(m); else this.replaceShape(sel.d, m);
+  },
+
+  addCopy(o) {
+    this.history.push();
+    this.draws.push(o);
+    this.saveDraws();
+  },
+
+  replaceShape(d, o) {
+    this.history.push();
+    this.draws.splice(this.draws.indexOf(d), 1, o);
+    this.saveDraws();
+  },
+
+  /* Dizi: sütun adedi ve aralığı (istenirse satır), sonra yöne dokunulur */
+  async arrayAsk() {
+    const f = (label, key, def) => {
+      const inp = el('input', { inputmode: 'decimal', value: localStorage.getItem('dwgdizi:' + key) || def });
+      return [el('label', { text: label }), inp];
+    };
+    const [l1, n] = f('Adet (yöne doğru)', 'n', '5');
+    const [l2, gap] = f(`Aralık (${this.unit})`, 'gap', '');
+    const [l3, rows] = f('Satır sayısı (tek sıra için 1)', 'rows', '1');
+    const [l4, rgap] = f(`Satır aralığı (${this.unit})`, 'rgap', '');
+    const ok = await App.modal(el('div', {}, l1, n, l2, gap, l3, rows, l4, rgap), [{ text: 'Vazgeç', value: false }, { text: 'Tamam', value: true, primary: true }]);
+    const num = (inp) => parseFloat(inp.value.replace(',', '.'));
+    const A = { n: Math.round(num(n)), gap: num(gap), rows: Math.max(1, Math.round(num(rows)) || 1), rgap: num(rgap) || 0 };
+    if (!ok || !(A.n >= 1) || !(A.gap > 0) || (A.rows > 1 && !(A.rgap > 0))) { this.eSel = null; this.draw(); return ok && App.toast('Adet ve aralık gerekli'); }
+    if (A.n * A.rows > 400) { this.eSel = null; return App.toast('En fazla 400 kopya'); }
+    for (const [k, inp] of [['n', n], ['gap', gap], ['rows', rows], ['rgap', rgap]]) localStorage.setItem('dwgdizi:' + k, inp.value);
+    this.eSel.arr = A;
+    App.toast('Dizinin yönünü göstermek için dokun');
+    this.draw();
+  },
+
+  /* Sütunlar dokunulan yöne, satırlar onun soluna dizilir. */
+  arrayMake(p) {
+    const sel = this.eSel;
+    this.eSel = null;
+    const u = unit([p[0] - sel.base[0], p[1] - sel.base[1]]);
+    const v = [-u[1], u[0]];
+    const A = sel.arr;
+    const gap = this.wLen(A.gap);
+    const rgap = this.wLen(A.rgap);
+    this.history.push();
+    for (let r = 0; r < A.rows; r++) {
+      for (let c = 0; c < A.n; c++) {
+        if (!r && !c) continue;
+        const dx = u[0] * gap * c + v[0] * rgap * r;
+        const dy = u[1] * gap * c + v[1] * rgap * r;
+        this.draws.push(transformShape(sel.d, (q) => [q[0] + dx, q[1] + dy]));
+      }
+    }
+    this.saveDraws();
+  },
+
   /* Seçilen sınır, ilk çizgi ya da ötelenecek nesne vurgulanır */
   drawEditMarks(g, S) {
+    if (this.eSel) {
+      this.paintShape(g, { ...this.eSel.d, col: '#ff9100' }, S, false);
+      for (const q of [this.eSel.base, ...this.eSel.pts]) dotAt(g, S(q), 6, '#ff9100');
+    }
     const segs = this.eBound ? this.eBound.segs : this.eOff ? this.eOff.segs : this.eFirst ? [this.eFirst] : [];
     if (!segs.length) return;
     g.strokeStyle = '#ff9100';

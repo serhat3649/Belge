@@ -60,6 +60,11 @@ class ExcelEditor {
     App.menuItem('Sütun ekle', () => this.shiftOp('c', 1), 'column-insert-left');
     App.menuItem('Sütun sil', () => this.shiftOp('c', -1), 'column-remove');
     App.menuItem('Sırala', () => this.sortUi(), 'arrows-sort');
+    App.menuItem('Filtre (seçili sütun)', () => (this.sel ? this.filterUi(XLSX.utils.decode_cell(this.sel.dataset.a).c) : App.toast('Önce filtrelenecek sütundan bir hücre seç')), 'filter');
+    App.menuItem('Filtreyi kaldır', () => this.clearFilter(), 'filter-off');
+    App.menuItem('Başlığı sabitle (dondur)', () => this.freezeUi(), 'pin');
+    App.menuItem('Hücreleri birleştir / ayır', () => this.mergeToggle(), 'arrows-join');
+    App.menuItem('Kenarlık', () => this.borderUi(), 'border-all');
     App.menuItem('PDF olarak kaydet', () => this.print(), 'file-type-pdf');
 
     const v = $('#view');
@@ -111,9 +116,12 @@ class ExcelEditor {
 
     // Hücre stil indeksleri (s) sayfa XML'inden okunur.
     this.sMap = new Map();
-    for (const c of (await this.sheetDoc(this.path)).getElementsByTagNameNS(S, 'c')) {
+    const doc = await this.sheetDoc(this.path);
+    for (const c of doc.getElementsByTagNameNS(S, 'c')) {
       if (c.getAttribute('s')) this.sMap.set(c.getAttribute('r'), +c.getAttribute('s'));
     }
+    this.readSheetView(doc);
+    if (this.hiddenRows.size) recalc(this.wb);   // SUBTOTAL gizli satırları bilsin
 
     const ref = this.ws['!ref'];
     this.range = ref ? XLSX.utils.decode_range(ref) : { s: { r: 0, c: 0 }, e: { r: 20, c: 8 } };
@@ -124,8 +132,17 @@ class ExcelEditor {
     this.table = el('table', { class: 'xl' });
     this.table.style.zoom = this.zoom;
     const head = el('tr', {}, el('th', { class: 'rh' }));
-    for (let c = this.range.s.c; c <= this.range.e.c; c++) head.append(el('th', { text: XLSX.utils.encode_col(c) }));
+    this.heads = new Map();
+    this.trs = new Map();
+    this.cells = new Map();
+    for (let c = this.range.s.c; c <= this.range.e.c; c++) {
+      const th = el('th', { text: XLSX.utils.encode_col(c) });
+      onHold(th, () => this.filterUi(c));   // sütun harfine basılı tut: filtre
+      this.heads.set(c, th);
+      head.append(th);
+    }
     this.table.append(head);
+    this.markFilterHeads();
     this.table.addEventListener('click', (e) => {
       const td = e.target.closest('td');
       if (this.skipClick) { this.skipClick = false; return; }
@@ -139,6 +156,58 @@ class ExcelEditor {
     this.shown = this.range.s.r;
     this.moreRows();
     this.wrap.scrollTop = 0;
+    requestAnimationFrame(() => this.applyFreeze());
+  }
+
+  /* Sabitlenen bölme, gizli (filtrelenmiş) satırlar, filtre ve birleşik hücreler */
+  readSheetView(doc) {
+    const pane = doc.getElementsByTagNameNS(S, 'pane')[0];
+    this.freeze = pane && (pane.getAttribute('state') || '').startsWith('frozen')
+      ? { x: +(pane.getAttribute('xSplit') || 0), y: +(pane.getAttribute('ySplit') || 0) } : null;
+    const rows = kids(doc.getElementsByTagNameNS(S, 'sheetData')[0], 'row');
+    this.hiddenRows = new Set(rows.filter((r) => ['1', 'true'].includes(r.getAttribute('hidden'))).map((r) => +r.getAttribute('r') - 1));
+    this.ws['!hidden'] = this.hiddenRows;   // SUBTOTAL yalnız görünen satırları toplasın
+    const af = kids(doc.documentElement, 'autoFilter')[0];
+    this.filter = af && af.getAttribute('ref') ? { ref: XLSX.utils.decode_range(af.getAttribute('ref')), cols: new Set(kids(af, 'filterColumn').map((f) => +f.getAttribute('colId'))) } : null;
+    this.merges = this.ws['!merges'] || [];
+    this.mStart = new Map();
+    this.mCover = new Set();
+    for (const m of this.merges) {
+      if ((m.e.r - m.s.r + 1) * (m.e.c - m.s.c + 1) > 20000) continue;
+      this.mStart.set(XLSX.utils.encode_cell(m.s), m);
+      for (let r = m.s.r; r <= m.e.r; r++) for (let c = m.s.c; c <= m.e.c; c++) if (r !== m.s.r || c !== m.s.c) this.mCover.add(XLSX.utils.encode_cell({ r, c }));
+    }
+  }
+
+  markFilterHeads() {
+    for (const [c, th] of this.heads) th.classList.toggle('flt', !!this.filter && this.filter.cols.has(c - this.filter.ref.s.c));
+  }
+
+  /* Dondurulan satır/sütunlar kaydırınca yerinde kalır (yapışkan konum). */
+  applyFreeze() {
+    if (!this.table) return;
+    this.table.querySelectorAll('.fz').forEach((x) => { x.classList.remove('fz', 'fzr', 'fzc', 'fzl'); x.style.top = x.style.left = ''; });
+    const { x = 0, y = 0 } = this.freeze || {};
+    if (!x && !y) return;
+    const head = this.table.rows[0];
+    let top = head.offsetHeight;
+    const lefts = new Map();
+    let left = head.cells[0].offsetWidth;
+    for (let c = this.range.s.c; c < x; c++) { lefts.set(c, left); left += this.heads.get(c)?.offsetWidth || 0; }
+    for (let r = this.range.s.r; r < y; r++) {
+      const tr = this.trs.get(r);
+      if (!tr) continue;
+      tr.querySelectorAll('td').forEach((td) => { td.classList.add('fz', 'fzr'); td.style.top = top + 'px'; if (r === y - 1) td.classList.add('fzl'); });
+      if (!tr.hidden) top += tr.offsetHeight;
+    }
+    if (x) {
+      for (const [addr, td] of this.cells) {
+        const c = XLSX.utils.decode_cell(addr).c;
+        if (!lefts.has(c)) continue;
+        td.classList.add('fz', 'fzc');
+        td.style.left = lefts.get(c) + 'px';
+      }
+    }
   }
 
   moreRows() {
@@ -146,10 +215,16 @@ class ExcelEditor {
     const edits = this.edits[this.path] || {};
     for (let r = this.shown; r <= end; r++) {
       const tr = el('tr', {}, el('th', { class: 'rh', text: String(r + 1) }));
+      tr.hidden = this.hiddenRows.has(r);
+      this.trs.set(r, tr);
       for (let c = this.range.s.c; c <= this.range.e.c; c++) {
         const addr = XLSX.utils.encode_cell({ r, c });
+        if (this.mCover.has(addr)) continue;   // birleşik hücrenin kapladığı yer
         const td = el('td');
         td.dataset.a = addr;
+        const m = this.mStart.get(addr);
+        if (m) { td.colSpan = Math.min(m.e.c, this.range.e.c) - c + 1; td.rowSpan = m.e.r - r + 1; td.classList.add('mrg'); }
+        this.cells.set(addr, td);
         this.paint(td);
         if (addr in edits) td.classList.add('edited');
         tr.append(td);
@@ -236,12 +311,10 @@ class ExcelEditor {
     this.input.placeholder = 'Hücre seç… (basılı tutup kaydır: çoklu seçim)';
     if (!this.rng) return;
     for (let r = this.rng.s.r; r <= this.rng.e.r; r++) {
-      const tr = this.table.rows[r - this.range.s.r + 1];
-      if (!tr) continue;
-      for (let c = this.rng.s.c; c <= this.rng.e.c; c++) tr.cells[c - this.range.s.c + 1]?.classList.add('rng');
+      for (let c = this.rng.s.c; c <= this.rng.e.c; c++) this.cells.get(XLSX.utils.encode_cell({ r, c }))?.classList.add('rng');
     }
-    // Aralık özeti: toplam, ortalama, sayı
-    const nums = this.selAddrs().map((x) => this.ws[x]).filter((c) => c && c.t === 'n' && typeof c.v === 'number').map((c) => c.v);
+    // Aralık özeti: toplam, ortalama, sayı (filtreyle gizlenen satırlar hariç)
+    const nums = this.selAddrs().filter((x) => !this.hiddenRows.has(XLSX.utils.decode_cell(x).r)).map((x) => this.ws[x]).filter((c) => c && c.t === 'n' && typeof c.v === 'number').map((c) => c.v);
     const sum = nums.reduce((x, y) => x + y, 0);
     const f = (v) => v.toLocaleString('tr-TR', { maximumFractionDigits: 2 });
     this.refEl.textContent = XLSX.utils.encode_range(this.rng);
@@ -278,8 +351,12 @@ class ExcelEditor {
       this.orig = text;
     }
     if (move) {
-      const next = td.parentElement.nextElementSibling?.children[td.cellIndex];
-      if (next) { this.select(next); next.scrollIntoView({ block: 'nearest' }); }
+      // Alttaki ilk görünen hücre (birleşik ve gizli satırlar atlanır)
+      const { r, c } = XLSX.utils.decode_cell(td.dataset.a);
+      for (let k = r + td.rowSpan; k < this.shown; k++) {
+        const next = this.cells.get(XLSX.utils.encode_cell({ r: k, c }));
+        if (next && !this.trs.get(k)?.hidden) { this.select(next); next.scrollIntoView({ block: 'nearest' }); break; }
+      }
     }
   }
 
@@ -298,8 +375,18 @@ class ExcelEditor {
     this.fonts = list('fonts', 'font');
     this.fills = list('fills', 'fill');
     this.xfs = list('cellXfs', 'xf');
+    this.borders = list('borders', 'border');
+    const W = { thin: '1px solid', hair: '1px solid', medium: '2px solid', thick: '3px solid', double: '3px double', dashed: '1px dashed', dotted: '1px dotted', mediumDashed: '2px dashed' };
     this.css = this.xfs.map((xf) => {
       const out = [];
+      const bd = this.borders[+xf.getAttribute('borderId') || 0];
+      if (bd) {
+        for (const side of ['left', 'right', 'top', 'bottom']) {
+          const e = kids(bd, side)[0];
+          const st = e && e.getAttribute('style');
+          if (st && st !== 'none') out.push(`border-${side}:${W[st] || '1px solid'} ${argb(kids(e, 'color')[0]) || '#000'}`);
+        }
+      }
       const font = this.fonts[+xf.getAttribute('fontId') || 0];
       if (font) {
         if (flagOn(font, 'b')) out.push('font-weight:700');
@@ -313,6 +400,7 @@ class ExcelEditor {
         if (bg) out.push('background:' + bg);
       }
       const al = kids(xf, 'alignment')[0];
+      if (al && al.getAttribute('vertical') === 'center') out.push('vertical-align:middle');
       if (al && al.getAttribute('horizontal')) out.push('text-align:' + ({ centerContinuous: 'center', fill: 'left', justify: 'left', distributed: 'center' }[al.getAttribute('horizontal')] || al.getAttribute('horizontal')));
       return out.join(';');
     });
@@ -357,21 +445,22 @@ class ExcelEditor {
     const E = XLSX.utils.encode_cell;
     const num = (r, c) => { const x = this.ws[E({ r, c })]; return x && x.t === 'n' && typeof x.v === 'number'; };
     const targets = [];
+    const SUM = this.hiddenRows.size ? 'SUBTOTAL(109,' : 'SUM(';   // filtre varken yalnız görünenler
     if (this.rng) {
       const { s: a, e: b } = this.rng;
       for (let c = a.c; c <= b.c; c++) {
         const t = E({ r: b.r + 1, c });
-        if (!this.ws[t] || this.ws[t].v === undefined || this.ws[t].v === '') targets.push([t, `SUM(${E({ r: a.r, c })}:${E({ r: b.r, c })})`]);
+        if (!this.ws[t] || this.ws[t].v === undefined || this.ws[t].v === '') targets.push([t, `${SUM}${E({ r: a.r, c })}:${E({ r: b.r, c })})`]);
       }
     } else {
       const { r, c } = XLSX.utils.decode_cell(this.sel.dataset.a);
       let k = r - 1;
       while (k >= 0 && num(k, c)) k--;
-      if (k < r - 1) targets.push([this.sel.dataset.a, `SUM(${E({ r: k + 1, c })}:${E({ r: r - 1, c })})`]);
+      if (k < r - 1) targets.push([this.sel.dataset.a, `${SUM}${E({ r: k + 1, c })}:${E({ r: r - 1, c })})`]);
       else {
         k = c - 1;
         while (k >= 0 && num(r, k)) k--;
-        if (k < c - 1) targets.push([this.sel.dataset.a, `SUM(${E({ r, c: k + 1 })}:${E({ r, c: c - 1 })})`]);
+        if (k < c - 1) targets.push([this.sel.dataset.a, `${SUM}${E({ r, c: k + 1 })}:${E({ r, c: c - 1 })})`]);
       }
     }
     if (!targets.length) return App.toast('Toplanacak sayı bulunamadı');
@@ -401,11 +490,11 @@ class ExcelEditor {
   }
 
   /* Seçili hücrenin stilini kopyalayıp değiştirir (kalın aç/kapa, dolgu ya da sıfırlama). */
-  async restyle(change, addrs = this.selAddrs()) {
+  async restyle(change, addrs = this.selAddrs(), push = true) {
     if (!addrs.length) return App.toast('Önce bir hücre seç');
     if (addrs.length > 5000) return App.toast('En fazla 5000 hücre seçilebilir');
     if (!this.section('cellXfs')) return App.toast('Bu dosyada biçim bilgisi yok');
-    this.history.push();
+    if (push) this.history.push();
     const doc = await this.sheetDoc(this.path);
     let stylesChanged = false;
     for (const addr of addrs) {
@@ -454,7 +543,228 @@ class ExcelEditor {
       xf.setAttribute('fillId', id);
       xf.setAttribute('applyFill', '1');
     }
+    if (change.border && this.section('borders')) {
+      const bs = this.section('borders');
+      const base = this.borders[+xf.getAttribute('borderId') || 0];
+      const b = base ? base.cloneNode(true) : mk(bs, 'border');
+      const ORDER = ['start', 'end', 'left', 'right', 'top', 'bottom', 'diagonal', 'vertical', 'horizontal'];
+      for (const [k, side] of [['l', 'left'], ['r', 'right'], ['t', 'top'], ['b', 'bottom']]) {
+        if (!(k in change.border)) continue;
+        let e = kids(b, side)[0];
+        if (!e) {
+          e = mk(bs, side);
+          b.insertBefore(e, [...b.children].find((x) => ORDER.indexOf(x.localName) > ORDER.indexOf(side)) || null);
+        }
+        [...e.children].forEach((x) => x.remove());
+        e.removeAttribute('style');
+        if (change.border[k]) {
+          e.setAttribute('style', change.border[k]);
+          const col = mk(bs, 'color');
+          col.setAttribute('indexed', '64');
+          e.append(col);
+        }
+      }
+      xf.setAttribute('borderId', appendCounted(bs, b));
+      xf.setAttribute('applyBorder', '1');
+    }
+    if (change.center) {
+      let al = kids(xf, 'alignment')[0];
+      if (!al) { al = mk(xf, 'alignment'); xf.insertBefore(al, xf.firstChild); }
+      al.setAttribute('horizontal', 'center');
+      al.setAttribute('vertical', 'center');
+      xf.setAttribute('applyAlignment', '1');
+    }
     return appendCounted(this.section('cellXfs'), xf);
+  }
+
+  /* ---------- kenarlık, birleştirme, dondurma, filtre ---------- */
+
+  async borderUi() {
+    if (!this.sel) return App.toast('Önce bir hücre ya da aralık seç');
+    if (!this.section('borders')) return App.toast('Bu dosyada kenarlık bilgisi yok');
+    const v = await App.choose('Kenarlık', [
+      { icon: 'border-all', text: 'Tüm kenarlar', value: 'all' },
+      { icon: 'border-outer', text: 'Dış çerçeve', value: 'outer' },
+      { icon: 'border-bottom', text: 'Alt çizgi', value: 'bottom' },
+      { icon: 'border-outer', text: 'Kalın dış çerçeve', value: 'thick' },
+      { icon: 'border-none', text: 'Kenarlıkları kaldır', value: 'none' },
+    ]);
+    if (!v) return;
+    const g = this.rng || { s: XLSX.utils.decode_cell(this.selAddr()), e: XLSX.utils.decode_cell(this.selAddr()) };
+    if ((g.e.r - g.s.r + 1) * (g.e.c - g.s.c + 1) > 5000) return App.toast('En fazla 5000 hücre seçilebilir');
+    const groups = new Map();
+    for (let r = g.s.r; r <= g.e.r; r++) {
+      for (let c = g.s.c; c <= g.e.c; c++) {
+        let b = {};
+        if (v === 'all') b = { l: 'thin', r: 'thin', t: 'thin', b: 'thin' };
+        else if (v === 'none') b = { l: '', r: '', t: '', b: '' };
+        else if (v === 'bottom') { if (r === g.e.r) b.b = 'thin'; } else {
+          const st = v === 'thick' ? 'medium' : 'thin';
+          if (c === g.s.c) b.l = st;
+          if (c === g.e.c) b.r = st;
+          if (r === g.s.r) b.t = st;
+          if (r === g.e.r) b.b = st;
+        }
+        if (!Object.keys(b).length) continue;
+        const key = JSON.stringify(b);
+        if (!groups.has(key)) groups.set(key, { b, addrs: [] });
+        groups.get(key).addrs.push(XLSX.utils.encode_cell({ r, c }));
+      }
+    }
+    this.history.push();
+    for (const { b, addrs } of groups.values()) await this.restyle({ border: b }, addrs, false);
+  }
+
+  /* Seçili aralığı birleştirir; birleşik hücre seçiliyse ayırır. */
+  async mergeToggle() {
+    if (!this.sel) return App.toast('Önce bir hücre ya da aralık seç');
+    const a = XLSX.utils.decode_cell(this.selAddr());
+    const inside = (m, p) => p.r >= m.s.r && p.r <= m.e.r && p.c >= m.s.c && p.c <= m.e.c;
+    const doc = await this.sheetDoc(this.path);
+    const cur = this.merges.find((m) => inside(m, a));
+    if (cur && !this.rng) {
+      this.history.push();
+      setMerge(doc, XLSX.utils.encode_range(cur), false);
+      this.zip.file(this.path, serialize(doc));
+      await this.reload();
+      return App.toast('Hücreler ayrıldı');
+    }
+    if (!this.rng) return App.toast('Birleştirmek için basılı tutup kaydırarak aralık seç');
+    const g = this.rng;
+    if (this.merges.some((m) => m.s.r <= g.e.r && m.e.r >= g.s.r && m.s.c <= g.e.c && m.e.c >= g.s.c)) return App.toast('Seçim başka bir birleşik hücreyle çakışıyor');
+    const others = this.selAddrs().slice(1).filter((x) => this.ws[x] && this.ws[x].v !== undefined && this.ws[x].v !== '');
+    if (others.length && !(await App.confirm('Birleşince yalnız sol üst hücredeki değer kalır. Devam edilsin mi?'))) return;
+    this.history.push();
+    for (const x of others) this.setValue(x, '');
+    setMerge(doc, XLSX.utils.encode_range(g), true);
+    this.zip.file(this.path, serialize(doc));
+    if (this.section('cellXfs')) await this.restyle({ center: true }, [XLSX.utils.encode_cell(g.s)], false);
+    await this.reload();
+    App.toast('Hücreler birleştirildi');
+  }
+
+  async freezeUi() {
+    const opts = [];
+    if (this.sel) {
+      const { r, c } = XLSX.utils.decode_cell(this.selAddr());
+      if (r || c) opts.push({ icon: 'table', text: `Seçili hücrenin ${[r && `üstündeki ${r} satır`, c && `solundaki ${c} sütun`].filter(Boolean).join(' ve ')}`, value: { x: c, y: r } });
+    }
+    opts.push({ icon: 'layout-rows', text: 'Yalnız ilk satır', value: { x: 0, y: 1 } }, { icon: 'layout-columns', text: 'Yalnız ilk sütun', value: { x: 1, y: 0 } });
+    if (this.freeze) opts.push({ icon: 'x', text: 'Sabitlemeyi kaldır', value: { x: 0, y: 0 } });
+    const v = await App.choose('Kaydırınca sabit kalsın', opts);
+    if (!v) return;
+    this.history.push();
+    const doc = await this.sheetDoc(this.path);
+    setFreeze(doc, v.x, v.y);
+    this.zip.file(this.path, serialize(doc));
+    this.changed = true;
+    this.dirty = true;
+    this.freeze = v.x || v.y ? v : null;
+    this.applyFreeze();
+  }
+
+  /* Sütunun değerleri işaretli liste olarak; seçilenler görünür, diğer satırlar gizlenir. */
+  async filterUi(c) {
+    this.commit(0);
+    const used = XLSX.utils.decode_range(this.ws['!ref'] || 'A1');
+    let ref = this.filter ? { s: { ...this.filter.ref.s }, e: { ...this.filter.ref.e } } : null;
+    if (!ref) {
+      const hr = this.sel ? XLSX.utils.decode_cell(this.selAddr()).r : used.s.r;   // başlık satırı
+      ref = { s: { r: hr, c: used.s.c }, e: { r: used.e.r, c: used.e.c } };
+    }
+    ref.e.r = Math.max(ref.e.r, used.e.r);
+    ref.s.c = Math.min(ref.s.c, c);
+    ref.e.c = Math.max(ref.e.c, c);
+    if (ref.e.r <= ref.s.r) return App.toast('Filtrelenecek satır yok');
+    const colId = c - ref.s.c;
+    const vals = new Set();
+    for (let r = ref.s.r + 1; r <= ref.e.r; r++) vals.add(cellText(this.ws[XLSX.utils.encode_cell({ r, c })]));
+    if (vals.size > 500) return App.toast('Bu sütunda çok fazla farklı değer var (500\'den fazla)');
+    const list = [...vals].sort((a, b) => a.localeCompare(b, 'tr', { numeric: true }));
+    const doc = await this.sheetDoc(this.path);
+    const cur = filterValues(doc, colId);
+    const boxes = list.map((v) => {
+      const cb = el('input', { type: 'checkbox' });
+      cb.checked = !cur || cur.has(v);
+      return [v, cb];
+    });
+    const all = el('input', { type: 'checkbox' });
+    all.checked = boxes.every(([, cb]) => cb.checked);
+    all.onchange = () => boxes.forEach(([, cb]) => { cb.checked = all.checked; });
+    const body = el('div', {},
+      el('label', { text: `${XLSX.utils.encode_col(c)} sütunu — başlık: ${cellText(this.ws[XLSX.utils.encode_cell({ r: ref.s.r, c })]) || (ref.s.r + 1) + '. satır'}` }),
+      el('div', { class: 'flist' },
+        el('label', { class: 'fall' }, all, el('span', { text: 'Tümünü seç' })),
+        ...boxes.map(([v, cb]) => el('label', {}, cb, el('span', { text: v === '' ? '(Boş)' : v })))));
+    const btns = [{ text: 'Vazgeç', value: null }];
+    if (cur) btns.push({ text: 'Kaldır', value: 'clear' });
+    btns.push({ text: 'Uygula', value: 'ok', primary: true });
+    const r = await App.modal(body, btns);
+    if (!r) return;
+    let keep = r === 'clear' ? null : new Set(boxes.filter(([, cb]) => cb.checked).map(([v]) => v));
+    if (keep && !keep.size) return App.toast('En az bir değer seç');
+    if (keep && keep.size === list.length) keep = null;
+    this.history.push();
+    writeFilter(doc, ref, colId, keep);
+    await this.afterFilter(doc);
+    App.toast(keep ? `${this.hiddenRows.size} satır gizlendi` : 'Bu sütunun filtresi kaldırıldı');
+  }
+
+  async clearFilter() {
+    const doc = await this.sheetDoc(this.path);
+    if (!kids(doc.documentElement, 'autoFilter')[0]) return App.toast('Bu sayfada filtre yok');
+    this.history.push();
+    kids(doc.documentElement, 'autoFilter')[0].remove();
+    await this.afterFilter(doc);
+    App.toast('Filtre kaldırıldı');
+  }
+
+  /* Filtreye göre satırları gizler/gösterir, çalışma kitabındaki filtre adını günceller, ekranı tazeler. */
+  async afterFilter(doc) {
+    const af = kids(doc.documentElement, 'autoFilter')[0];
+    const ref = af ? XLSX.utils.decode_range(af.getAttribute('ref')) : this.filter?.ref;
+    if (ref) {
+      const conds = af ? kids(af, 'filterColumn').map((f) => [ref.s.c + +f.getAttribute('colId'), filterValues(doc, +f.getAttribute('colId'))]).filter(([, v]) => v) : [];
+      for (let r = ref.s.r + 1; r <= ref.e.r; r++) {
+        const hide = conds.some(([c, set]) => !set.has(cellText(this.ws[XLSX.utils.encode_cell({ r, c })])));
+        const row = hide ? ensureRow(doc, r) : kids(doc.getElementsByTagNameNS(S, 'sheetData')[0], 'row').find((x) => +x.getAttribute('r') === r + 1);
+        if (hide) row.setAttribute('hidden', '1'); else row?.removeAttribute('hidden');
+      }
+    }
+    if (af && !kids(af, 'filterColumn').length) af.remove();   // filtre kalmadıysa düğmeleri de kaldır
+    this.zip.file(this.path, serialize(doc));
+    await this.setFilterName(kids(doc.documentElement, 'autoFilter')[0]?.getAttribute('ref'));
+    this.changed = true;
+    this.dirty = true;
+    this.readSheetView(doc);
+    for (const [r, tr] of this.trs) tr.hidden = this.hiddenRows.has(r);
+    this.markFilterHeads();
+    this.refresh();
+    this.applyFreeze();
+  }
+
+  /* Excel'in filtre için beklediği gizli ad: _xlnm._FilterDatabase */
+  async setFilterName(ref) {
+    const wb = xmlDoc(await this.zip.file('xl/workbook.xml').async('string'));
+    const root = wb.documentElement;
+    const mk = (n) => wb.createElementNS(S, qname(root, n));
+    let names = kids(root, 'definedNames')[0];
+    const old = names && kids(names, 'definedName').find((d) => d.getAttribute('name') === '_xlnm._FilterDatabase' && d.getAttribute('localSheetId') === String(this.si));
+    if (old) old.remove();
+    if (ref) {
+      if (!names) {
+        names = mk('definedNames');
+        const LATER = ['calcPr', 'oleSize', 'customWorkbookViews', 'pivotCaches', 'smartTagPr', 'smartTagTypes', 'webPublishing', 'fileRecoveryPr', 'webPublishObjects', 'extLst'];
+        root.insertBefore(names, [...root.children].find((x) => LATER.includes(x.localName)) || null);
+      }
+      const d = mk('definedName');
+      d.setAttribute('name', '_xlnm._FilterDatabase');
+      d.setAttribute('localSheetId', this.si);
+      d.setAttribute('hidden', '1');
+      d.textContent = `'${this.wb.SheetNames[this.si].replace(/'/g, "''")}'!` + ref.replace(/([A-Z]+)(\d+)/g, '$$$1$$$2');
+      names.append(d);
+    } else if (names && !kids(names, 'definedName').length) names.remove();
+    this.zip.file('xl/workbook.xml', serialize(wb));
   }
 
   /* ---------- kaydetme ---------- */
@@ -682,6 +992,8 @@ const FN = {
   IF: (c, a = true, b = false) => (c ? a : b),
   IFERROR: (a, b) => (typeof a === 'number' && !isFinite(a) ? b : a),
   AND: (...a) => flat(a).every(Boolean), OR: (...a) => flat(a).some(Boolean), NOT: (a) => !a,
+  // Filtreyle gizlenen satırlar sayılmaz (aralıklar .vis ile görünen değerleri taşır)
+  SUBTOTAL: (k, ...a) => { const f = { 1: 'AVERAGE', 2: 'COUNT', 3: 'COUNTA', 4: 'MAX', 5: 'MIN', 9: 'SUM' }[k % 100]; return f ? FN[f](...a.map((x) => x.vis || x)) : NaN; },
 };
 
 const TOKEN = /\s+|"(?:[^"]|"")*"|(?:'(?:[^']|'')+'|[A-Za-z0-9_.\u00C0-\u024F]+)!\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?|\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?(?![A-Za-z(])|[A-Za-z][A-Za-z0-9.]*\(|TRUE|FALSE|\d+(?:\.\d+)?(?:E[-+]?\d+)?%?|<>|<=|>=|[-+*/^(),<>=]/gy;
@@ -743,10 +1055,16 @@ function recalc(wb) {
   const range = (sh, ref) => {
     const r = XLSX.utils.decode_range(ref);
     const out = [];
+    const vis = [];
+    const hid = wb.Sheets[sh]?.['!hidden'];
     for (let y = r.s.r; y <= r.e.r; y++) for (let x = r.s.c; x <= r.e.c; x++) {
       const c = wb.Sheets[sh]?.[XLSX.utils.encode_cell({ r: y, c: x })];
-      if (c) out.push(c.f ? val(sh, XLSX.utils.encode_cell({ r: y, c: x })) : c.v);
+      if (!c) continue;
+      const v = c.f ? val(sh, XLSX.utils.encode_cell({ r: y, c: x })) : c.v;
+      out.push(v);
+      if (!hid || !hid.has(y)) vis.push(v);
     }
+    out.vis = vis;
     return out;
   };
   for (const sh of wb.SheetNames) {
@@ -978,4 +1296,98 @@ function setCell(doc, addr, val, ws) {
     is.append(t);
     cell.insertBefore(is, ext);
   }
+}
+
+/* ---------- sayfa XML'inde öğe sırası, dondurma, birleştirme, filtre ---------- */
+
+const WS_ORDER = ['sheetPr', 'dimension', 'sheetViews', 'sheetFormatPr', 'cols', 'sheetData', 'sheetCalcPr', 'sheetProtection', 'protectedRanges',
+  'scenarios', 'autoFilter', 'sortState', 'dataConsolidate', 'customSheetViews', 'mergeCells', 'phoneticPr', 'conditionalFormatting',
+  'dataValidations', 'hyperlinks', 'printOptions', 'pageMargins', 'pageSetup', 'headerFooter', 'rowBreaks', 'colBreaks', 'customProperties',
+  'cellWatches', 'ignoredErrors', 'smartTags', 'drawing', 'legacyDrawing', 'legacyDrawingHF', 'picture', 'oleObjects', 'controls',
+  'webPublishItems', 'tableParts', 'extLst'];
+
+/* Çalışma sayfasına öğeyi şemadaki yerine ekler (Excel sıraya bakar). */
+function insertOrdered(ws, node) {
+  const i = WS_ORDER.indexOf(node.localName);
+  ws.insertBefore(node, [...ws.children].find((c) => WS_ORDER.indexOf(c.localName) > i) || null);
+  return node;
+}
+
+function sheetChild(doc, name) {
+  const ws = doc.documentElement;
+  return kids(ws, name)[0] || insertOrdered(ws, doc.createElementNS(S, qname(ws, name)));
+}
+
+function setFreeze(doc, x, y) {
+  const views = sheetChild(doc, 'sheetViews');
+  let view = kids(views, 'sheetView')[0];
+  if (!view) {
+    view = doc.createElementNS(S, qname(views, 'sheetView'));
+    view.setAttribute('workbookViewId', '0');
+    views.append(view);
+  }
+  for (const n of [...kids(view, 'pane'), ...kids(view, 'selection')]) n.remove();
+  if (!x && !y) return;
+  const pane = doc.createElementNS(S, qname(view, 'pane'));
+  if (x) pane.setAttribute('xSplit', x);
+  if (y) pane.setAttribute('ySplit', y);
+  pane.setAttribute('topLeftCell', XLSX.utils.encode_cell({ r: y, c: x }));
+  pane.setAttribute('activePane', x && y ? 'bottomRight' : y ? 'bottomLeft' : 'topRight');
+  pane.setAttribute('state', 'frozen');
+  view.insertBefore(pane, view.firstChild);
+}
+
+function setMerge(doc, ref, on) {
+  const mc = sheetChild(doc, 'mergeCells');
+  kids(mc, 'mergeCell').filter((m) => m.getAttribute('ref') === ref).forEach((m) => m.remove());
+  if (on) {
+    const m = doc.createElementNS(S, qname(mc, 'mergeCell'));
+    m.setAttribute('ref', ref);
+    mc.append(m);
+  }
+  const n = kids(mc, 'mergeCell').length;
+  if (n) mc.setAttribute('count', n); else mc.remove();
+}
+
+/* Sütun filtresinde görünür bırakılan değerler (filtre yoksa null) */
+function filterValues(doc, colId) {
+  const af = kids(doc.documentElement, 'autoFilter')[0];
+  const fc = af && kids(af, 'filterColumn').find((f) => +f.getAttribute('colId') === colId);
+  const fs = fc && kids(fc, 'filters')[0];
+  if (!fs) return null;
+  const set = new Set(kids(fs, 'filter').map((f) => f.getAttribute('val')));
+  if (['1', 'true'].includes(fs.getAttribute('blank'))) set.add('');
+  return set;
+}
+
+function writeFilter(doc, ref, colId, keep) {
+  const ws = doc.documentElement;
+  const mk = (n) => doc.createElementNS(S, qname(ws, n));
+  const af = sheetChild(doc, 'autoFilter');
+  af.setAttribute('ref', XLSX.utils.encode_range(ref));
+  kids(af, 'filterColumn').filter((f) => +f.getAttribute('colId') === colId).forEach((f) => f.remove());
+  if (!keep) return;
+  const fc = mk('filterColumn');
+  fc.setAttribute('colId', colId);
+  const fs = mk('filters');
+  if (keep.has('')) fs.setAttribute('blank', '1');
+  for (const v of keep) {
+    if (v === '') continue;
+    const f = mk('filter');
+    f.setAttribute('val', v);
+    fs.append(f);
+  }
+  fc.append(fs);
+  af.insertBefore(fc, kids(af, 'filterColumn').find((x) => +x.getAttribute('colId') > colId) || kids(af, 'sortState')[0] || null);
+}
+
+function ensureRow(doc, r) {
+  const sheetData = doc.getElementsByTagNameNS(S, 'sheetData')[0];
+  let row = kids(sheetData, 'row').find((x) => +x.getAttribute('r') === r + 1);
+  if (!row) {
+    row = doc.createElementNS(S, qname(sheetData, 'row'));
+    row.setAttribute('r', r + 1);
+    sheetData.insertBefore(row, kids(sheetData, 'row').find((x) => +x.getAttribute('r') > r + 1) || null);
+  }
+  return row;
 }

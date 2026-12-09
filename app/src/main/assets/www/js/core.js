@@ -49,6 +49,9 @@ const Bridge = window.Android ? {
   requestFileAccess: () => Android.requestFileAccess(),
   findFiles: (token, q) => Android.findFiles(token, q),
   openPath: (path) => Android.openPath(path),
+  lockOrientation: (on) => Android.lockOrientation(on),
+  navBar: (color, light) => Android.navBar(color, light),
+  nightMode: () => Android.nightMode(),
 } : {
   blobs: {}, n: 1,
   url(id) { return this.blobs[id]; },
@@ -72,6 +75,9 @@ const Bridge = window.Android ? {
   incoming: () => '',
   print: () => window.print(),
   files: false,
+  lockOrientation: () => {},
+  navBar: () => {},
+  nightMode: () => matchMedia('(prefers-color-scheme: dark)').matches,
 };
 
 function toB64(u8) {
@@ -181,6 +187,30 @@ const Recent = {
   remove(uri) { this.store(this.list().filter((r) => r.uri !== uri)); },
 };
 
+/* Yıldızlı dosyalar: ana ekranın en üstünde, sayı sınırı yok. key = uri (son açılanlar) ya da yol (indirilenler) */
+const Stars = {
+  KEY: 'yildiz',
+  list() { try { return JSON.parse(localStorage.getItem(this.KEY)) || []; } catch { return []; } },
+  has(key) { return this.list().some((x) => x.key === key); },
+  toggle(item) {
+    const l = this.list();
+    const on = !l.some((x) => x.key === item.key);
+    localStorage.setItem(this.KEY, JSON.stringify(on ? [item, ...l] : l.filter((x) => x.key !== item.key)));
+    return on;
+  },
+};
+
+/* Dosya satırına basılı tutunca yıldızla / yıldızı kaldır */
+function starHold(button, item) {
+  onHold(button, async () => {
+    const on = Stars.has(item.key);
+    const v = await App.choose(item.name, [{ icon: on ? 'star-off' : 'star', text: on ? 'Yıldızı kaldır' : 'Yıldızla (en üstte dursun)', value: 1 }]);
+    if (!v) return;
+    App.toast(Stars.toggle(item) ? 'Yıldızlandı' : 'Yıldız kaldırıldı');
+    App.renderRecent();
+  });
+}
+
 const App = {
   editors: {},      // pdf / docx / xlsx / scan modülleri kendini buraya kaydeder
   cur: null,        // açık düzenleyici
@@ -200,6 +230,9 @@ const App = {
     $('#btnMenu').onclick = (e) => { e.stopPropagation(); $('#menu').hidden = !$('#menu').hidden; };
     $('#btnMenu').addEventListener('mousedown', (e) => e.preventDefault());
     document.addEventListener('click', () => { $('#menu').hidden = true; });
+    $('#btnSettings').onclick = () => this.settingsUi();
+    this.applyTheme();
+    if (localStorage.getItem('ekranKilit')) Bridge.lockOrientation(true);
     this.renderRecent();
     Files.init();
     const inc = Bridge.incoming();
@@ -207,19 +240,69 @@ const App = {
   },
 
   renderRecent() {
+    this.renderStars();
     const box = $('#recent');
     box.innerHTML = '';
-    const list = Recent.list();
+    const list = Recent.list().filter((r) => !Stars.has(r.uri));
     if (!list.length) return;
     box.append(el('h2', { text: 'Son açılanlar' }));
     for (const r of list) {
-      box.append(el('div', { class: 'recent' },
-        el('button', { class: 'open', onclick: () => this.openRecent(r) },
-          ic(ICON[kindOf(r)] || 'file'),
-          el('span', { class: 'nm', text: r.name }),
-          el('small', { text: new Date(r.t).toLocaleDateString('tr-TR') })),
+      const open = el('button', { class: 'open', onclick: () => this.openRecent(r) },
+        ic(ICON[kindOf(r)] || 'file'),
+        el('span', { class: 'nm', text: r.name }),
+        el('small', { text: new Date(r.t).toLocaleDateString('tr-TR') }));
+      starHold(open, { key: r.uri, uri: r.uri, name: r.name, mime: r.mime });
+      box.append(el('div', { class: 'recent' }, open,
         el('button', { class: 'x', 'aria-label': 'Listeden kaldır', onclick: () => { Recent.remove(r.uri); this.renderRecent(); } }, ic('x'))));
     }
+  },
+
+  renderStars() {
+    const box = $('#stars');
+    box.innerHTML = '';
+    const list = Stars.list();
+    if (!list.length) return;
+    box.append(el('h2', { text: 'Yıldızlılar' }));
+    for (const s of list) {
+      const open = el('button', {
+        class: 'open',
+        onclick: () => (s.path ? this.openDoc(JSON.parse(Bridge.openPath(s.path))) : this.openRecent({ uri: s.uri })),
+      }, ic(ICON[kindOf(s)] || 'file'), el('span', { class: 'nm', text: s.name }), ic('star'));
+      starHold(open, s);
+      box.append(el('div', { class: 'recent star' }, open));
+    }
+  },
+
+  /* ---------- ayarlar: tema, ekran döndürme ---------- */
+
+  async settingsUi() {
+    const th = localStorage.getItem('tema') || 'light';
+    const lock = !!localStorage.getItem('ekranKilit');
+    const mark = (on) => (on ? '  ✓' : '');
+    const v = await this.choose('Ayarlar', [
+      { icon: 'sun', text: 'Açık tema' + mark(th === 'light'), value: 'light' },
+      { icon: 'moon', text: 'Koyu tema' + mark(th === 'dark'), value: 'dark' },
+      { icon: 'device-mobile', text: 'Telefona göre' + mark(th === 'auto'), value: 'auto' },
+      { icon: 'device-mobile-rotated', text: lock ? 'Ekran döndürme kilidini aç' : 'Ekran döndürmeyi kilitle', value: 'lock' },
+    ]);
+    if (!v) return;
+    if (v === 'lock') return this.toggleOrientationLock();
+    localStorage.setItem('tema', v);
+    this.applyTheme();
+  },
+
+  applyTheme() {
+    const th = localStorage.getItem('tema') || 'light';
+    const dark = th === 'dark' || (th === 'auto' && Bridge.nightMode());
+    document.documentElement.dataset.theme = dark ? 'dark' : '';
+    Bridge.navBar(dark ? '#1d2229' : '#ffffff', !dark);
+  },
+
+  toggleOrientationLock() {
+    const on = !localStorage.getItem('ekranKilit');
+    localStorage.setItem('ekranKilit', on ? '1' : '');
+    Bridge.lockOrientation(on);
+    this.toast(on ? 'Ekran bu yönde kilitlendi' : 'Ekran yeniden dönebilir');
   },
 
   openRecent(r) {

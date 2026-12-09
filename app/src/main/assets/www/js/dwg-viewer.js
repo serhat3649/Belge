@@ -61,10 +61,10 @@ const DRAW_HINT = {
   pline: 'Köşelere dokun. Bitirmek için son noktaya, kapatmak için ilk noktaya tekrar dokun',
   line: 'Başlangıç ve bitiş noktasına dokun',
   text: 'Yazının yerine dokun',
-  circle: 'Önce merkeze, sonra çemberin üstüne dokun',
-  arc: 'Yayın başına, ortasına ve sonuna dokun',
-  rect: 'İki karşı köşeye dokun',
-  ellipse: 'Merkeze, büyük eksenin ucuna, sonra küçük eksenin ucuna dokun',
+  circle: 'Önce merkeze, sonra çemberin üstüne dokun; ya da merkeze dokunup yarıçapı yaz',
+  arc: 'Yayın başına, ortasına ve sonuna dokun; ya da merkeze dokunup yarıçap ve açıları yaz',
+  rect: 'İki karşı köşeye dokun; ya da ilk köşeye dokunup genişlik ve yüksekliği yaz',
+  ellipse: 'Merkeze, büyük eksenin ucuna, sonra küçük eksenin ucuna dokun; ya da merkeze dokunup eksenleri yaz',
   sketch: 'Parmağınla serbest çiz',
   smart: 'Parmağınla çiz; daire, dikdörtgen ve çizgiler düzeltilir',
   leader: 'Önce okun ucuna, sonra yazının yerine dokun',
@@ -99,6 +99,7 @@ class DwgViewer {
     this.dtype = localStorage.getItem('dwgcizTur') || 'pline';
     this.dcol = localStorage.getItem('dwgcizRenk') || DRAW_COLORS[0];
     this.etype = localStorage.getItem('dwgduzTur') || 'trim';
+    this.ortho = !!localStorage.getItem('dwgDik');
     this.loupe = null;          // basılı tutunca büyüteç (ekran konumu)
     this.history = new History(
       () => JSON.stringify({ m: this.measures, d: this.draws, p: this.pts }),
@@ -107,7 +108,7 @@ class DwgViewer {
         this.measures = st.m;
         this.draws = st.d;
         this.pts = st.p;
-        this.selM = this.selD = this.moving = this.angFirst = this.eFirst = this.eOff = this.eBound = null;
+        this.selM = this.selD = this.moving = this.angFirst = this.eFirst = this.eOff = this.eBound = this.eSel = this.pend = null;
         this.saveAll();
       });
   }
@@ -147,11 +148,14 @@ class DwgViewer {
     App.menuItem('Yazı ara', () => this.searchUi(), 'search');
     App.menuItem('Kayıtlı görünümler', () => this.viewsUi(), 'bookmark');
     if (this.dwg.layouts.length) App.menuItem('Pafta (layout)', () => this.layoutUi(), 'layout');
+    App.menuItem('Ölçek tanıt (bilinen mesafe)', () => this.calibStart(), 'ruler-3');
+    App.menuItem('Görünümü resim olarak paylaş', () => this.shareImage(), 'photo-share');
     App.menuItem('Çizimleri DXF olarak aktar', () => this.exportDxf(), 'file-export');
     App.menuItem('Görünümü PDF yap', () => this.exportView(), 'file-type-pdf');
     App.menuItem('Ölçekli PDF (A4/A3)', () => this.scaledPdfUi(), 'printer');
     App.menuItem('İki çizimi karşılaştır', () => this.compareUi(), 'git-compare');
     App.menuItem('Zemin: koyu / açık', () => { this.dark = !this.dark; this.draw(); }, 'contrast');
+    App.menuItem('Ekran döndürmeyi kilitle / aç', () => App.toggleOrientationLock(), 'device-mobile-rotated');
     App.menuItem('Çizim birimi (mm / cm / m)', () => this.unitUi(), 'ruler-2');
     App.menuItem('Tüm ölçüleri sil', async () => {
       if (await App.confirm('Bu çizimdeki tüm ölçüler silinsin mi?')) { this.history.push(); this.measures = []; this.saveMeasures(); }
@@ -162,7 +166,8 @@ class DwgViewer {
     $('#btnSave').hidden = true;
 
     this.canvas = el('canvas', { class: 'cad' });
-    $('#view').append(this.canvas);
+    this.bar = el('div', { class: 'cadbar', hidden: '' });   // ölçü kutusu
+    $('#view').append(this.canvas, this.bar);
     this.resize = () => this.layoutCanvas();
     window.addEventListener('resize', this.resize);
     this.layoutCanvas();
@@ -187,7 +192,8 @@ class DwgViewer {
     }
     this.mode = m;
     this.pts = [];
-    this.selM = this.angFirst = this.moving = null;
+    this.selM = this.angFirst = this.moving = this.sumSel = null;
+    this.barXY = false;
     const hold = ' — tam yeri seçmek için basılı tut';
     const hint = {
       info: 'Bir çizgiye, bloğa ya da kendi çizdiğine dokun',
@@ -195,6 +201,7 @@ class DwgViewer {
       area: 'Köşelere sırayla dokun, bitirmek için ilk noktaya dokun' + hold,
       draw: DRAW_HINT[this.dtype] + '. Çizim aracı için Çiz\'e basılı tut.',
       erase: 'Silmek istediğin ölçüye ya da çizime dokun',
+      calib: 'Gerçek uzunluğunu bildiğin bir mesafenin (ör. kapı) iki ucuna dokun' + hold,
       edit: EDIT_HINT[this.etype] + '. Araç için Düzen\'e basılı tut.',
     }[m];
     const key = { measure: 'dwgo-' + this.mtype, draw: 'dwgc-' + this.dtype, edit: 'dwgd-' + this.etype }[m] || 'dwg-' + m;
@@ -320,11 +327,11 @@ class DwgViewer {
         drag = this.dtype === 'cloud' ? { kind: 'cloud', a: w, b: w } : { kind: 'free', pts: [w] };
         return;
       }
-      if (['measure', 'area', 'info', 'erase', 'draw', 'edit'].includes(this.mode)) {
+      if (['measure', 'area', 'info', 'erase', 'draw', 'edit', 'calib'].includes(this.mode)) {
         const p0 = down;
         hold = setTimeout(() => {
           // Yarım kalmış ölçü/çizim yokken var olan bir noktaya basılı tutmak onu kaydırmak içindir.
-          const h = !['erase', 'edit'].includes(this.mode) && !this.pts.length && this.grabAt(...p0);
+          const h = !['erase', 'edit', 'calib'].includes(this.mode) && !this.pts.length && this.grabAt(...p0);
           if (h) { vtx = h; grabbed = true; navigator.vibrate?.(15); }
           this.loupe = p0;
           this.draw();
@@ -448,8 +455,20 @@ class DwgViewer {
     let best = this.space.snapNear(w[0], w[1], r);
     let bd = best ? dist(best, w) : r;
     for (const p of this.userSnaps()) { const d = dist(p, w); if (d < bd) { bd = d; best = p; } }
-    if (best) return { p: best, kind: 'end' };
     const segs = [...this.space.segsNear(w[0], w[1], r, this.visible), ...this.userSegs(w[0], w[1], r)];
+    // Kesişim: yakındaki parçaların birbirini kestiği nokta (uç noktalardan daha yakınsa o)
+    const near = segs.slice(0, 80);
+    let xb = null;
+    for (let i = 0; i < near.length; i++) {
+      for (let j = i + 1; j < near.length; j++) {
+        const x = segX(near[i].a, near[i].b, near[j].a, near[j].b);
+        if (!x || x.t < -1e-9 || x.t > 1 + 1e-9 || x.u < -1e-9 || x.u > 1 + 1e-9) continue;
+        const d = dist(x.p, w);
+        if (d < bd) { bd = d; xb = x.p; }
+      }
+    }
+    if (xb) return { p: xb, kind: 'int' };
+    if (best) return { p: best, kind: 'end' };
     const from = this.pts[this.pts.length - 1];
     if (from) {
       let pb = null;
@@ -469,6 +488,30 @@ class DwgViewer {
   }
 
   snapped(X, Y) { return this.snapInfo(X, Y).p; }
+
+  /* Dik (ORTHO) çizimin geçerli olduğu araçlar */
+  get orthoOn() {
+    return this.ortho && (this.mode === 'area' || (this.mode === 'measure' && ['len', 'lin'].includes(this.mtype))
+      || (this.mode === 'draw' && ['line', 'pline'].includes(this.dtype)));
+  }
+
+  /* Dokunulan yerden konacak nokta: yakalama; Dik açıksa (uç ya da kesişim yakalanmadıysa) yatay/düşey;
+     uzunluk yazılıp yön bekleniyorsa dokunuş yalnız yönü verir. */
+  nextPoint(X, Y, consume = true) {
+    const sn = this.snapInfo(X, Y);
+    let p = sn.p;
+    const last = this.pts[this.pts.length - 1];
+    if (last && this.orthoOn && sn.kind !== 'end' && sn.kind !== 'int') {
+      p = Math.abs(p[0] - last[0]) >= Math.abs(p[1] - last[1]) ? [p[0], last[1]] : [last[0], p[1]];
+    }
+    const pend = this.pend;
+    if (consume) this.pend = null;
+    if (pend && last) {
+      if (pend.len) { const u = unit([p[0] - last[0], p[1] - last[1]]); p = [last[0] + u[0] * pend.len, last[1] + u[1] * pend.len]; }
+      if (pend.rect) p = [last[0] + Math.sign(p[0] - last[0] || 1) * pend.rect[0], last[1] + Math.sign(p[1] - last[1] || 1) * pend.rect[1]];
+    }
+    return p;
+  }
 
   /* Dokunulan yere en yakın doğru parçası (açı ölçüsü, bölme) */
   segAt(X, Y) {
@@ -540,6 +583,7 @@ class DwgViewer {
     if (this.mode === 'erase') return this.erase(X, Y);
     if (this.mode === 'draw') return this.drawTap(X, Y);
     if (this.mode === 'edit') return this.editTap(X, Y);
+    if (this.mode === 'calib') return this.calibTap(X, Y);
     // Etikete dokunmak o ölçüyü düzeltmek için seçer; seçiliyken boş yere dokunmak seçimi kaldırır.
     if (!this.pts.length && !this.angFirst) {
       const m = this.labelAt(X, Y);
@@ -552,15 +596,29 @@ class DwgViewer {
     if (this.mode === 'measure') return this.measureTap(X, Y);
     if (this.mode === 'area') {
       const first = this.pts[0];
-      this.history.push();
       if (first && this.pts.length > 2 && this.scrDist(first, X, Y) < 24) {
+        this.history.push();
         this.measures.push({ kind: 'area', pts: this.pts });
         this.pts = [];
         return this.saveMeasures();
       }
-      this.pts.push(this.snapped(X, Y));
-      this.draw();
+      this.addPoint(this.nextPoint(X, Y));
     }
+  }
+
+  /* Dokunarak ya da ölçü kutusuna yazarak konan nokta */
+  addPoint(p) {
+    if (this.mode === 'draw') return this.drawPoint(p);
+    this.history.push();
+    this.pts.push(p);
+    if (this.mode === 'area') return this.draw();
+    const t = this.mtype;
+    if (this.pts.length < (t === 'arc3' ? 3 : 2)) return this.draw();
+    const q = this.pts;
+    this.pts = [];
+    if (t === 'arc3' && !arcInfo(...q)) { this.draw(); return App.toast('Üç nokta aynı doğrultuda; yay yok'); }
+    this.measures.push(t === 'arc3' ? { kind: 'arc3', pts: q } : { kind: t, a: q[0], b: q[1] });
+    this.saveMeasures();
   }
 
   addMeasure(m) {
@@ -590,14 +648,7 @@ class DwgViewer {
       const d = dist(w, o.c) || 1;
       return this.addMeasure({ kind: t, c: o.c, r: o.r, p: [o.c[0] + ((w[0] - o.c[0]) * o.r) / d, o.c[1] + ((w[1] - o.c[1]) * o.r) / d] });
     }
-    this.history.push();
-    this.pts.push(this.snapped(X, Y));
-    if (this.pts.length < (t === 'arc3' ? 3 : 2)) return this.draw();
-    const p = this.pts;
-    this.pts = [];
-    if (t === 'arc3' && !arcInfo(...p)) { this.draw(); return App.toast('Üç nokta aynı doğrultuda; yay yok'); }
-    this.measures.push(t === 'arc3' ? { kind: 'arc3', pts: p } : { kind: t, a: p[0], b: p[1] });
-    this.saveMeasures();
+    this.addPoint(this.nextPoint(X, Y));
   }
 
   /* ---------- çizim ---------- */
@@ -614,12 +665,16 @@ class DwgViewer {
     if (t === 'break') return this.breakAt(X, Y);
     if (t === 'hatch') return this.hatchAt(X, Y);
     if (FREEHAND.has(t)) return;
-    const p = this.snapped(X, Y);
-    if (t === 'text') return this.addText(p);
-    if (t === 'pline') {
+    if (t === 'pline' && !this.pend) {
       if (this.pts.length > 2 && this.scrDist(this.pts[0], X, Y) < 24) return this.finishPline(true);
       if (this.pts.length > 1 && this.scrDist(this.pts[this.pts.length - 1], X, Y) < 24) return this.finishPline(false);
     }
+    this.drawPoint(this.nextPoint(X, Y));
+  }
+
+  drawPoint(p) {
+    const t = this.dtype;
+    if (t === 'text') return this.addText(p);
     this.history.push();
     this.pts.push(p);
     const need = SHAPE_NEED[t];
@@ -644,7 +699,7 @@ class DwgViewer {
   finishPending() {
     if (this.mode === 'draw' && this.dtype === 'pline' && this.pts.length > 1) this.finishPline(false);
     this.pts = [];
-    this.angFirst = this.eFirst = this.eOff = this.eBound = null;
+    this.angFirst = this.eFirst = this.eOff = this.eBound = this.eSel = this.pend = null;
   }
 
   async addText(p) {
@@ -733,7 +788,12 @@ class DwgViewer {
 
   saveMeasures() { DwgStore.set(this.keys.measures, this.measures); this.draw(); }
 
-  lenText(d) {
+  /* Dünya birimi ↔ gösterilen birim (ölçek tanıtılınca 1 dünya birimi herhangi bir değer olabilir) */
+  get dispMm() { return DISP_MM[this.unit] || this.dwg.unitMm; }
+  wLen(v) { return (v * this.dispMm) / this.dwg.unitMm; }
+
+  lenText(w) {
+    const d = (w * this.dwg.unitMm) / this.dispMm;
     const extra = this.unit === 'mm' && d >= 1000 ? ` (${fmtNum(d / 1000)} m)` : this.unit === 'cm' && d >= 100 ? ` (${fmtNum(d / 100)} m)` : '';
     return `${fmtNum(d)} ${this.unit}${extra}`;
   }
@@ -790,6 +850,9 @@ class DwgViewer {
 
   /* Seçilen nesnenin bilgisi alttaki kartta gösterilir; ekran kilitlenmez, gezinme sürer. */
   info(X, Y) {
+    const lm = this.labelAt(X, Y);
+    if (lm) return this.sumToggle(lm);
+    this.sumSel = null;
     const di = this.space === this.dwg.model ? this.drawAt(X, Y) : -1;
     if (di >= 0) return this.drawInfo(this.draws[di]);
     const [wx, wy] = this.toWorld(X, Y);
@@ -854,7 +917,7 @@ class DwgViewer {
     this.cardEls = null;
     this.hl = null;
     this.selD = null;
-    if (redraw) this.draw();
+    if (redraw) { this.sumSel = null; this.draw(); }
   }
 
   /* ---------- DXF ---------- */
@@ -1072,6 +1135,7 @@ class DwgViewer {
   }
 
   draw(g = this.canvas.getContext('2d'), W = this.W, H = this.H, dpr = this.dpr) {
+    if (!arguments.length) this.updateBar();
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.globalCompositeOperation = 'source-over';
     g.fillStyle = this.dark ? '#1e2329' : '#ffffff';
@@ -1185,7 +1249,7 @@ class DwgViewer {
     const hs = handlesOf(ms);
     for (const h of hs) dotAt(g, S(h.get()), sel ? 9 : 3, col, sel);
     if (!hs.length && ms.kind !== 'ang') for (const p of geom.polys) { dotAt(g, S(p.pts[0]), 3, col); dotAt(g, S(p.pts[p.pts.length - 1]), 3, col); }
-    this.labels.push({ m: ms, ...label(g, geom.label, at[0], at[1], sel, col) });
+    this.labels.push({ m: ms, ...label(g, geom.label, at[0], at[1], sel || this.sumSel?.has(ms), col) });
   }
 
   /* Ölçüler, çizimler, seçili nesne, yarım kalan işin önizlemesi, arama işareti */
@@ -1236,7 +1300,7 @@ class DwgViewer {
       this.paintShape(g, { ...shape, col: this.dcol }, S, false);
     }
     if (!this.pts.length) return;
-    const cand = this.loupe ? this.snapped(...this.loupe) : null;
+    const cand = this.loupe ? this.nextPoint(...this.loupe, false) : null;
     const pts = cand ? [...this.pts, cand] : this.pts;
     const col = this.mode === 'draw' ? this.ink(this.dcol) : this.mode === 'area' ? AREA_COL : LEN_COL;
     const shape = this.mode === 'draw' && makeShape(this.dtype, pts);
@@ -1256,7 +1320,7 @@ class DwgViewer {
   }
 
   /* Parmağın altını 4 kat büyütüp parmağın üstünde gösterir; yakalanan nokta yeşil işaret:
-     halka = uç/köşe/orta/merkez, dik açı = dik yakalama, çarpı = çizgi üstü. */
+     halka = uç/köşe/orta/merkez, çarpı = kesişim, dik açı = dik yakalama, kum saati = çizgi üstü. */
   drawLoupe(g, dpr) {
     const [X, Y] = this.loupe;
     const R = 64;
@@ -1291,7 +1355,8 @@ class DwgViewer {
       lg.lineWidth = 2;
       lg.beginPath();
       if (sn.kind === 'end') lg.arc(px, py, 7, 0, 7);
-      else if (sn.kind === 'near') { lg.moveTo(px - 6, py - 6); lg.lineTo(px + 6, py + 6); lg.moveTo(px + 6, py - 6); lg.lineTo(px - 6, py + 6); }
+      else if (sn.kind === 'int') { lg.moveTo(px - 7, py - 7); lg.lineTo(px + 7, py + 7); lg.moveTo(px + 7, py - 7); lg.lineTo(px - 7, py + 7); }
+      else if (sn.kind === 'near') { lg.moveTo(px - 6, py - 7); lg.lineTo(px + 6, py - 7); lg.lineTo(px - 6, py + 7); lg.lineTo(px + 6, py + 7); lg.closePath(); }
       else {
         // Dik açı işareti, yakalanan çizginin yönünde
         const a = -Math.atan2(sn.sg.b[1] - sn.sg.a[1], sn.sg.b[0] - sn.sg.a[0]);
